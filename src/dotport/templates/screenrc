@@ -1,0 +1,3 @@
+# DotPort example Screen configuration
+defscrollback 5000
+startup_message off

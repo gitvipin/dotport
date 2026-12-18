@@ -1,0 +1,6 @@
+[color]
+    ui = auto
+[alias]
+    lg = log --oneline --graph --decorate
+[include]
+    path = ~/.gitconfig_local

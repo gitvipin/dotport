@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dotport"
+dynamic = ["version"]
+description = "Discover, manage, back up, and move developer settings"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS :: MacOS X",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Topic :: Software Development",
+]
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.scripts]
+dotport = "dotport.cli:main"
+
+[tool.setuptools]
+packages = ["dotport"]
+include-package-data = false
+package-dir = {"" = "src"}
+
+[tool.setuptools.package-data]
+dotport = ["static/*", "templates/*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "dotport.version.__version__"}

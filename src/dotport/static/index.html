@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DotPort · Developer environment</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span aria-hidden="true">D</span> DotPort</div>
+    <nav id="navigation" aria-label="DotPort"></nav>
+    <div class="local"><span></span> Local workspace</div>
+  </aside>
+  <main>
+    <header><span id="breadcrumb">Workspace / Overview</span><button id="refresh" type="button">Refresh</button></header>
+    <div class="content">
+      <p id="message" role="status" aria-live="polite" hidden></p>
+      <section id="panel" aria-label="Current view"></section>
+    </div>
+  </main>
+</body>
+</html>

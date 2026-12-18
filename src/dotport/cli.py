@@ -1,0 +1,172 @@
+"""DotPort's standard-library command line."""
+
+import argparse
+from datetime import datetime
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from .config import ConfigError, ConfigStore
+from .version import __version__
+from . import workflows as flow
+
+
+def _parser():
+    parser = argparse.ArgumentParser(prog="dotport", description="Manage local developer preferences.")
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("--root", type=Path, help="existing configuration root (default: home)")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list", help="list supported settings, paths and status")
+    commands.add_parser("discover", help="list existing supported settings")
+    commands.add_parser("doctor", help="show environment and path diagnostics")
+    for name, help_text in {
+        "config": "show a configuration path and status",
+        "view": "display a UTF-8 configuration",
+        "edit": "edit a temporary copy using VISUAL or EDITOR",
+        "save": "save UTF-8 configuration from a file or stdin",
+        "load": "load a packaged template",
+        "backup": "snapshot an existing configuration",
+        "restore": "restore a selected backup",
+    }.items():
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("id", choices=flow.CATALOG)
+        if name != "config":
+            command.add_argument("--approve-destination", metavar="ABSOLUTE_PATH",
+                                 help="approve this exact external link destination for this command")
+        if name == "save":
+            command.add_argument("source", help="input filename, or - for stdin")
+        elif name == "load":
+            command.add_argument("--replace", action="store_true", help="replace existing content after backing it up")
+        elif name == "restore":
+            command.add_argument("backup_id")
+    history = commands.add_parser("backups", help="list backup IDs and original paths")
+    history.add_argument("id", choices=flow.CATALOG, nargs="?")
+    export = commands.add_parser("export", help="write selected settings into a new bundle directory")
+    export.add_argument("directory", type=Path)
+    export.add_argument("ids", nargs="+", choices=flow.CATALOG)
+    restore_bundle = commands.add_parser("import", help="preview a bundle; add --apply to write")
+    restore_bundle.add_argument("directory", type=Path)
+    restore_bundle.add_argument("--apply", action="store_true")
+    ui = commands.add_parser("ui", help="start the loopback web interface")
+    ui.add_argument("--port", type=int, default=8765, help="local port (0 chooses a free port)")
+    ui.add_argument("--open", action="store_true", help="open the browser after starting")
+    return parser
+
+
+def _input(stream):
+    try:
+        return stream.read(flow.MAX_TEXT + 1).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigError("Input must be UTF-8 text") from exc
+
+
+def _report(backup):
+    print(f"Saved. Backup: {backup}" if backup else "No change.")
+
+
+def _edit(store, key, before, approved):
+    editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi")
+    if not editor:
+        raise ConfigError("Set VISUAL or EDITOR to an editor command")
+    with TemporaryDirectory(prefix="dotport-edit-") as directory:
+        copy = Path(directory) / Path(flow.target(key).path).name
+        copy.write_bytes(flow.text_bytes(before["content"]))
+        completed = subprocess.run([*editor, str(copy)], check=False)
+        if completed.returncode:
+            raise ConfigError(f"Editor exited with status {completed.returncode}; no changes saved")
+        with copy.open("rb") as stream:
+            content = _input(stream)
+    if content == before["content"]:
+        print("No change.")
+    else:
+        _report(flow.save(store, key, content, before["revision"], approved=approved))
+
+
+def main(argv=None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    command = args.command
+    try:
+        store = ConfigStore(args.root)
+        if command in ("list", "discover", "doctor", "config"):
+            if command == "doctor":
+                print(f"DotPort {__version__} | Python {sys.version.split()[0]} | {sys.platform}")
+                print(f"Root: {store.root} ({'directory' if store.root.is_dir() else 'missing or not a directory'})")
+                editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+                parts = shlex.split(editor)
+                print(f"Editor: {'available' if parts and shutil.which(parts[0]) else 'not found'}")
+            for item in flow.inventory(store):
+                if (command != "discover" or item["status"] != "missing") and (
+                    command != "config" or item["id"] == args.id
+                ):
+                    destination = f' → {item["destination"]}' if item["destination"] else ""
+                    print(f'{item["id"]}: {item["path"]}{destination} [{item["status"]}]')
+        elif command == "backups":
+            path = flow.target(args.id).path if args.id else None
+            for record in store.backups():
+                if path is None or path == record["target"]:
+                    date = datetime.fromtimestamp(record["time"]).isoformat(timespec="seconds")
+                    print(record["id"], date, record["kind"], record["target"] or "-")
+        elif command == "export":
+            bundle = flow.bundle_bytes(flow.export_bundle(store, args.ids))
+            args.directory.mkdir(mode=0o700)
+            fd = os.open(args.directory / "dotport.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(bundle)
+            print(f"Exported {len(args.ids)} selections. Review the manifest before sharing.")
+        elif command == "import":
+            bundle = flow.read_bundle(args.directory)
+            plan = flow.preview(store, bundle)
+            for item in plan:
+                print(f'{item["id"]}: {item["action"]}')
+            if args.apply:
+                for result in flow.apply(store, bundle, plan):
+                    if result["backup"]:
+                        print(f'{result["id"]}: backup {result["backup"]}')
+            elif any(item["action"] == "blocked" for item in plan):
+                return 1
+            else:
+                print("Preview only. Add --apply to write.")
+        elif command == "ui":
+            if not 0 <= args.port <= 65535:
+                raise ConfigError("Port must be between 0 and 65535")
+            from .server import serve
+            serve(store, args.port, args.open)
+        else:
+            key = args.id
+            approved = args.approve_destination
+            path = flow.target(key).path
+            if command == "backup":
+                print(store.backup(path, approved=approved))
+            elif command == "restore":
+                undo = store.restore(path, args.backup_id, approved=approved)
+                print(f"Restored. Undo backup: {undo}" if undo else "Restored (or already in the backed-up state).")
+            else:
+                before = flow.inspect(store, key, approved=approved)
+                flow.require_editable(before)
+                if command == "view":
+                    if before["status"] == "missing":
+                        raise ConfigError("Configuration is missing; use edit, save or load to create it")
+                    print(before["content"], end="")
+                elif command == "edit":
+                    _edit(store, key, before, approved)
+                elif command == "load":
+                    content = flow.template(key)
+                    if before["status"] in flow.READABLE and before["content"] != content and not args.replace:
+                        raise ConfigError("Configuration exists; add --replace to back up and replace it")
+                    _report(flow.save(store, key, content, before["revision"], approved=approved))
+                elif command == "save":
+                    if args.source == "-":
+                        content = _input(sys.stdin.buffer)
+                    else:
+                        with open(args.source, "rb") as stream:
+                            content = _input(stream)
+                    _report(flow.save(store, key, content, before["revision"], approved=approved))
+    except (OSError, ValueError) as exc:
+        print(f"dotport: {exc}", file=sys.stderr)
+        return 1
+    return 0

@@ -1,0 +1,266 @@
+"""Fixture-only release workflows; no developer home is read or written."""
+
+import contextlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import unittest
+
+from dotport import ConfigError, ConfigStore
+from dotport import workflows as flow
+from dotport.catalog import targets
+from dotport.cli import main
+from dotport.server import DotPortServer
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.store = ConfigStore(self.root)
+
+    def test_integrations_can_be_created_read_and_discovered(self):
+        for key, item in flow.CATALOG.items():
+            with self.subTest(target=key):
+                self.assertEqual(flow.inspect(self.store, key)["status"], "missing")
+                backup = flow.save(self.store, key, "# fixture\n", None)
+                self.assertEqual(flow.inspect(self.store, key)["content"], "# fixture\n")
+                self.assertIn(item.path, [p for paths in self.store.discover().values() for p in paths])
+                self.assertEqual(self.store.backups()[0]["id"], backup)
+        self.assertEqual(targets("darwin")["vscode"].path,
+                         "Library/Application Support/Code/User/settings.json")
+        self.assertEqual(targets("linux")["vscode"].path, ".config/Code/User/settings.json")
+
+    def test_undo_creation_guards_changes_and_is_reversible(self):
+        created = flow.save(self.store, "alias", "original", None)
+        before = flow.inspect(self.store, "alias")
+        with self.assertRaisesRegex(ConfigError, "changed"):
+            flow.save(self.store, "alias", "stale", None)
+        target = self.root / ".aliases"
+        target.write_text("external", encoding="utf-8")
+        with self.assertRaisesRegex(ConfigError, "refusing"):
+            self.store.restore(".aliases", created)
+        target.write_text(before["content"], encoding="utf-8")
+        reverse = self.store.restore(".aliases", created)
+        self.assertFalse(target.exists())
+        self.assertIsNone(self.store.restore(".aliases", created))
+        self.store.restore(".aliases", reverse)
+        self.assertEqual(target.read_text(), "original")
+
+    def test_transfer_preview_integrity_and_conflicts(self):
+        flow.save(self.store, "alias", "alias ll='ls -l'\n", None)
+        manifest = flow.export_bundle(self.store, ["alias"])
+        with TemporaryDirectory() as folder:
+            destination = ConfigStore(folder)
+            preview = flow.preview(destination, manifest)
+            self.assertEqual(preview[0]["action"], "create")
+            self.assertEqual(list(Path(folder).iterdir()), [])
+            flow.save(destination, "alias", "# before", None)
+            with self.assertRaisesRegex(ConfigError, "plan changed"):
+                flow.apply(destination, manifest, preview)
+            preview = flow.preview(destination, manifest)
+            self.assertEqual(preview[0]["action"], "replace")
+            result = flow.apply(destination, manifest, preview)
+            destination.restore(".aliases", result[0]["backup"])
+            self.assertEqual(destination.read(".aliases"), b"# before")
+            flow.apply(destination, manifest, flow.preview(destination, manifest))
+            before = destination.backups()
+            self.assertEqual(flow.apply(destination, manifest, flow.preview(destination, manifest))[0]["action"], "unchanged")
+            self.assertEqual(before, destination.backups())
+        manifest["configurations"]["alias"]["text"] = "corrupt"
+        with self.assertRaisesRegex(ConfigError, "checksum"):
+            flow.preview(self.store, manifest)
+
+    def test_portability_excludes_credentials_and_paths(self):
+        flow.save(self.store, "codex", 'api_key = "fixture-not-real"\n', None)
+        with self.assertRaisesRegex(ConfigError, "Possible credential"):
+            flow.export_bundle(self.store, ["codex"])
+        with self.assertRaisesRegex(ConfigError, "Unknown configuration"):
+            flow.export_bundle(self.store, [".codex/auth.json"])
+        bad = {"format": "dotport", "version": 1, "configurations": {"../other": {}}}
+        with self.assertRaisesRegex(ConfigError, "Unknown configuration"):
+            flow.preview(self.store, bad)
+
+    def test_import_blocks_symlink_without_applying_other_entries(self):
+        flow.save(self.store, "alias", "# aliases", None)
+        flow.save(self.store, "bash", "# bash", None)
+        manifest = flow.export_bundle(self.store, ["alias", "bash"])
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".bashrc").symlink_to(self.root / ".bashrc")
+            destination = ConfigStore(root)
+            plan = flow.preview(destination, manifest)
+            self.assertEqual([entry["action"] for entry in plan], ["create", "blocked"])
+            with self.assertRaisesRegex(ConfigError, "blocked"):
+                flow.apply(destination, manifest, plan)
+            self.assertFalse((root / ".aliases").exists())
+
+    def test_cli_and_editor_and_directory_bundle(self):
+        def run(*args, expected=0):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                self.assertEqual(main(["--root", str(self.root), *args]), expected, stderr.getvalue())
+            return stdout.getvalue()
+
+        self.assertIn("[missing]", run("config", "alias"))
+        self.assertEqual(run("view", "alias", expected=1), "")
+        self.assertIn("Backup:", run("load", "alias"))
+        self.assertIn("alias l=", run("view", "alias"))
+        command = [sys.executable, "-c",
+                   "from pathlib import Path; import sys; Path(sys.argv[1]).write_text('# updated\\n')"]
+        environment = dict(os.environ, VISUAL=shlex.join(command), PYTHONDONTWRITEBYTECODE="1")
+        result = subprocess.run([sys.executable, "-B", "-m", "dotport", "--root", str(self.root),
+                                 "edit", "alias"], env=environment, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(run("view", "alias"), "# updated\n")
+        backup = run("backup", "alias").strip()
+        self.assertIn(backup, run("backups", "alias"))
+        self.assertIn("Restored", run("restore", "alias", backup))
+        bundle = self.root / "bundle"
+        run("export", str(bundle), "alias")
+        other = self.root / "other"
+        other.mkdir()
+        self.assertEqual(main(["--root", str(other), "import", str(bundle)]), 0)
+        self.assertFalse((other / ".aliases").exists())
+        self.assertEqual(main(["--root", str(other), "import", str(bundle), "--apply"]), 0)
+        self.assertEqual((other / ".aliases").read_text(), "# updated\n")
+
+    def test_cli_view_and_save_link(self):
+        backing = self.root / "shared"
+        backing.write_bytes(b"# one\n# two\n")
+        link = self.root / ".aliases"
+        link.symlink_to("shared")
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(main(["--root", str(self.root), "view", "alias"]), 0)
+        self.assertEqual(stdout.getvalue(), "# one\n# two\n")
+        source = self.root / "input"
+        source.write_text("# updated\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["--root", str(self.root), "save", "alias", str(source)]), 0)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(backing.read_text(), "# updated\n")
+
+
+class HTTPTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.store = ConfigStore(self.root)
+        self.server = DotPortServer(self.store, 0)
+        self.addCleanup(self.server.server_close)
+        self.worker = Thread(target=self.server.serve_forever, daemon=True)
+        self.worker.start()
+        self.addCleanup(self.worker.join)
+        self.addCleanup(self.server.shutdown)
+        _, payload, _ = self.request("/api/status")
+        self.headers = {"Origin": self.server.origin, "X-DotPort-CSRF": payload["csrf"],
+                        "Content-Type": "application/json"}
+
+    def request(self, route, data=None, headers=None):
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+        try:
+            conn.request("GET" if data is None else "POST", route,
+                         None if data is None else json.dumps(data), headers or {})
+            response = conn.getresponse()
+            content = response.read()
+            if response.headers.get_content_type() == "application/json":
+                content = json.loads(content)
+            return response.status, content, response.headers
+        finally:
+            conn.close()
+
+    def test_static_assets_and_local_request_checks(self):
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
+        for route, marker in (("/", b"DotPort"), ("/style.css", b".sidebar"), ("/app.js", b"/api/save")):
+            code, body, headers = self.request(route)
+            self.assertEqual(code, 200)
+            self.assertIn(marker, body)
+            self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertEqual(self.request("/api/status", headers={"Host": "example.invalid"})[0], 403)
+        self.assertEqual(self.request("/api/status", headers={"Origin": "https://example.invalid"})[0], 403)
+        self.assertEqual(self.request("/api/config/../../.ssh/id_rsa")[0], 400)
+        data = {"id": "alias", "revision": None, "content": "# safe"}
+        for headers in (
+            {},
+            {**self.headers, "Origin": "https://example.invalid"},
+            {**self.headers, "X-DotPort-CSRF": "wrong"},
+        ):
+            self.assertEqual(self.request("/api/save", data, headers)[0], 403)
+        self.assertFalse((self.root / ".aliases").exists())
+
+    def test_save_restore_and_bundle_routes(self):
+        original = {"id": "alias", "revision": None, "content": "# first\n"}
+        code, saved, _ = self.request("/api/save", original, self.headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(self.request("/api/save", original, self.headers)[0], 400)
+        _, snapshot, _ = self.request("/api/backup", {"id": "alias"}, self.headers)
+        edited = {**original, "revision": saved["revision"], "content": "# second\n"}
+        self.assertEqual(self.request("/api/save", edited, self.headers)[0], 200)
+        _, history, _ = self.request("/api/backups")
+        self.assertEqual(len(history["backups"]), 3)
+        self.assertEqual(self.request("/api/restore", {"id": "alias", "backup": snapshot["backup"]}, self.headers)[0], 200)
+        self.assertEqual(self.store.read(".aliases"), b"# first\n")
+        _, bundle, _ = self.request("/api/export", {"ids": ["alias"]}, self.headers)
+        self.assertEqual(self.request("/api/restore", {"id": "alias", "backup": saved["backup"]}, self.headers)[0], 200)
+        self.assertFalse((self.root / ".aliases").exists())
+        _, preview, _ = self.request("/api/import/preview", {"bundle": bundle}, self.headers)
+        self.assertEqual(preview["plan"][0]["action"], "create")
+        self.assertEqual(self.request("/api/import/apply", {"bundle": bundle, **preview}, self.headers)[0], 200)
+        self.assertEqual(self.store.read(".aliases"), b"# first\n")
+
+    def test_missing_configuration_opens_empty_and_can_create(self):
+        route = "/api/config/vscode"
+        status, opened, _ = self.request(route)
+        self.assertEqual((status, opened["status"], opened["revision"], opened["content"]),
+                         (200, "missing", None, ""))
+        self.assertEqual(list(self.root.iterdir()), [])
+        status, saved, _ = self.request("/api/save", {"id": "vscode", "revision": None, "content": ""},
+                                        self.headers)
+        self.assertEqual((status, saved["status"]), (200, "present"))
+        self.assertTrue((self.root / flow.target("vscode").path).is_file())
+
+    def test_http_approval_and_linked_edit(self):
+        with TemporaryDirectory() as external:
+            destination = Path(external).resolve() / "settings"
+            destination.write_text("# first\n# second\n")
+            link = self.root / ".aliases"
+            link.symlink_to(destination)
+            status, metadata, _ = self.request("/api/config/alias")
+            self.assertEqual((status, metadata["status"], metadata["destination"], metadata["content"]),
+                             (200, "approval-required", str(destination), ""))
+            approval = {"id": "alias", "approved_destination": str(destination)}
+            self.assertEqual(self.request("/api/open", approval)[0], 403)
+            status, opened, _ = self.request("/api/open", approval, self.headers)
+            self.assertEqual((status, opened["status"], opened["content"]),
+                             (200, "symlink", "# first\n# second\n"))
+            edit = {**approval, "revision": opened["revision"], "content": "# updated\n"}
+            self.assertEqual(self.request("/api/save", {**edit, "approved_destination": None}, self.headers)[0],
+                             400)
+            status, saved, _ = self.request("/api/save", edit, self.headers)
+            self.assertEqual((status, saved["status"]), (200, "symlink"))
+            self.assertTrue(saved["backup"])
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(destination.read_text(), "# updated\n")
+            self.assertEqual(self.request("/api/save", edit, self.headers)[0], 400)
+            restore = {**approval, "backup": saved["backup"]}
+            self.assertEqual(self.request("/api/restore", restore, self.headers)[0], 200)
+            self.assertEqual(destination.read_text(), "# first\n# second\n")
+
+    def test_broken_link_has_metadata_without_editor_content(self):
+        (self.root / ".aliases").symlink_to("not-there")
+        status, payload, _ = self.request("/api/config/alias")
+        self.assertEqual((status, payload["status"], payload["content"], payload["revision"]),
+                         (200, "broken", "", None))
+        self.assertEqual(self.request("/api/save", {"id": "alias", "content": "", "revision": None},
+                                      self.headers)[0], 400)

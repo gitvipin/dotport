@@ -1,0 +1,26 @@
+# Optional Bash shortcuts; source this file explicitly.
+# Keep identity, work hosts, local paths and tool-specific commands in ~/.aliases_local.
+alias r='source ~/.aliases'
+alias val='vi ~/.aliases'
+alias lal='cat ~/.aliases'
+alias val2='vi ~/.aliases_local'
+alias lal2='cat ~/.aliases_local'
+
+alias l='ls -lrt'
+alias diffy='diff -y'
+alias diffd='diff -qr'
+
+alias grou='git config --get remote.origin.url'
+alias gcb='git checkout -b'
+alias gbd='git branch -d'
+alias glb='git branch -vv'
+alias gsb='git checkout'
+alias glf='git show --name-only'
+alias ggg='git grep -nH'
+alias gs='git status'
+alias glu='git clean -d -x -n'
+alias gfh='git log --follow --'
+alias gdm='git diff --'
+alias ggit='git ls-files --error-unmatch --'
+alias dli='docker images'
+alias dps='docker ps -a'

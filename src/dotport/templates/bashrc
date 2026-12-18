@@ -1,0 +1,5 @@
+# DotPort example: preserve personal shortcuts in ~/.aliases_local.
+case $- in *i*) ;; *) return ;; esac
+shopt -s histappend
+[ ! -r ~/.aliases ] || . ~/.aliases
+[ ! -r ~/.aliases_local ] || . ~/.aliases_local

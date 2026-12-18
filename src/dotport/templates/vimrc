@@ -1,0 +1,4 @@
+" DotPort example.
+set number
+set ignorecase smartcase
+syntax enable
