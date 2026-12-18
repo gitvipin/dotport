@@ -1,6 +1,7 @@
 """Fixture-only release workflows; no developer home is read or written."""
 
 import contextlib
+import base64
 import http.client
 import io
 import json
@@ -15,6 +16,7 @@ import unittest
 
 from dotport import ConfigError, ConfigStore
 from dotport import workflows as flow
+from dotport import archive
 from dotport.catalog import targets
 from dotport.cli import main
 from dotport.server import DotPortServer
@@ -264,3 +266,37 @@ class HTTPTests(unittest.TestCase):
                          (200, "broken", "", None))
         self.assertEqual(self.request("/api/save", {"id": "alias", "content": "", "revision": None},
                                       self.headers)[0], 400)
+
+    def test_zip_download_upload_selection_and_stale_preview(self):
+        flow.save(self.store, "alias", "# aliases\r\n", None)
+        flow.save(self.store, "bash", "# shell\n", None)
+        request = {"ids": ["alias", "bash"]}
+        self.assertEqual(self.request("/api/export/zip", request, self.headers)[0], 400)
+        code, review, _ = self.request("/api/export/review", request, self.headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(review["items"][0]["content"], "# aliases\r\n")
+        request["review"] = review["review"]
+        code, packed, headers = self.request("/api/export/zip", request, self.headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(headers.get_content_type(), "application/zip")
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertIn("attachment", headers["Content-Disposition"])
+        bundle = flow.parse_bundle(archive.unpack(packed))
+        self.assertEqual(set(bundle["configurations"]), {"alias", "bash"})
+        (self.root / ".aliases").write_text("# destination content")
+        self.assertEqual(self.request("/api/export/zip", request, self.headers)[0], 400)
+
+        upload = {"kind": "zip", "upload": base64.b64encode(packed).decode("ascii")}
+        code, result, _ = self.request("/api/import/preview", upload, self.headers)
+        self.assertEqual(code, 200)
+        self.assertEqual([item["action"] for item in result["plan"]], ["replace", "unchanged"])
+        (self.root / ".aliases").write_text("# changed since preview")
+        payload = {**upload, **result, "selected": ["alias"]}
+        self.assertEqual(self.request("/api/import/apply", payload, self.headers)[0], 400)
+        _, result, _ = self.request("/api/import/preview", upload, self.headers)
+        code, applied, _ = self.request("/api/import/apply", {**payload, **result}, self.headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(len(applied["results"]), 1)
+        self.assertTrue(applied["results"][0]["backup"])
+        self.assertEqual((self.root / ".aliases").read_bytes(), b"# aliases\r\n")
+        self.assertEqual(self.request("/api/import/preview", {**upload, "upload": "!"}, self.headers)[0], 400)

@@ -8,15 +8,16 @@ import shlex
 import shutil
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
+from . import archive
 from .config import ConfigError, ConfigStore
 from .version import __version__
 from . import workflows as flow
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="dotport", description="Manage local developer preferences.")
+    parser = argparse.ArgumentParser(prog="dotport", description="Your environment. Everywhere.")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", type=Path, help="existing configuration root (default: home)")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -45,12 +46,18 @@ def _parser():
             command.add_argument("backup_id")
     history = commands.add_parser("backups", help="list backup IDs and original paths")
     history.add_argument("id", choices=flow.CATALOG, nargs="?")
-    export = commands.add_parser("export", help="write selected settings into a new bundle directory")
-    export.add_argument("directory", type=Path)
+    export = commands.add_parser("export", help="write a new ZIP archive or legacy bundle directory")
+    export.add_argument("output", type=Path, help="new .zip file or bundle directory")
     export.add_argument("ids", nargs="+", choices=flow.CATALOG)
+    export.add_argument("--review-only", action="store_true", help="check selections without creating an export")
     restore_bundle = commands.add_parser("import", help="preview a bundle; add --apply to write")
-    restore_bundle.add_argument("directory", type=Path)
+    restore_bundle.add_argument("bundle", type=Path, help="ZIP file or legacy bundle directory")
     restore_bundle.add_argument("--apply", action="store_true")
+    restore_bundle.add_argument("--select", metavar="ID", choices=flow.CATALOG, action="append",
+                                help="select an ID from the bundle (repeatable; default: all)")
+    for transfer in (export, restore_bundle):
+        transfer.add_argument("--approve-destination", metavar="ID=ABSOLUTE_PATH", action="append", default=[],
+                              help="approve an exact external link destination (repeatable)")
     ui = commands.add_parser("ui", help="start the loopback web interface")
     ui.add_argument("--port", type=int, default=8765, help="local port (0 chooses a free port)")
     ui.add_argument("--open", action="store_true", help="open the browser after starting")
@@ -66,6 +73,24 @@ def _input(stream):
 
 def _report(backup):
     print(f"Saved. Backup: {backup}" if backup else "No change.")
+
+
+def _approvals(values):
+    approvals = {}
+    for value in values:
+        key, separator, path = value.partition("=")
+        if not separator or key in approvals or key not in flow.CATALOG or not Path(path).is_absolute():
+            raise ConfigError("Expected a unique --approve-destination ID=ABSOLUTE_PATH")
+        approvals[key] = path
+    return approvals
+
+
+def _write_export(path, data):
+    # Publish only a complete private file, without replacing an existing path.
+    with NamedTemporaryFile(prefix=".dotport-", dir=path.parent) as stream:
+        stream.write(data)
+        stream.flush()
+        os.link(stream.name, path)
 
 
 def _edit(store, key, before, approved):
@@ -112,22 +137,46 @@ def main(argv=None) -> int:
                     date = datetime.fromtimestamp(record["time"]).isoformat(timespec="seconds")
                     print(record["id"], date, record["kind"], record["target"] or "-")
         elif command == "export":
-            bundle = flow.bundle_bytes(flow.export_bundle(store, args.ids))
-            args.directory.mkdir(mode=0o700)
-            fd = os.open(args.directory / "dotport.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(bundle)
-            print(f"Exported {len(args.ids)} selections. Review the manifest before sharing.")
+            approvals = _approvals(args.approve_destination)
+            reviewed = flow.review_export(store, args.ids, approvals=approvals)
+            for item in reviewed:
+                print(f'{item["id"]}: {item["destination"] or item["path"]}')
+                if item["warning"]:
+                    print(f'  {item["warning"]}')
+            print("Credential detection is best-effort. Exports are not encrypted; embedded paths are preserved.")
+            if not args.review_only:
+                bundle = flow.bundle_bytes(flow.export_bundle(
+                    store, args.ids, approvals=approvals, reviewed=flow.export_revisions(reviewed)))
+                if args.output.suffix.lower() == ".zip":
+                    _write_export(args.output, archive.pack(bundle))
+                else:
+                    args.output.mkdir(mode=0o700)
+                    _write_export(args.output / archive.MANIFEST, bundle)
+                print(f"Exported {len(args.ids)} selections.")
         elif command == "import":
-            bundle = flow.read_bundle(args.directory)
-            plan = flow.preview(store, bundle)
+            approvals = _approvals(args.approve_destination)
+            bundle = flow.read_bundle(args.bundle)
+            plan = flow.preview(store, bundle, approvals=approvals)
+            available = {item["id"] for item in plan}
+            if args.select and (not set(args.select) <= available or len(set(args.select)) != len(args.select)):
+                raise ConfigError("Select distinct configuration IDs present in the bundle")
             for item in plan:
-                print(f'{item["id"]}: {item["action"]}')
+                chosen = args.select is None or item["id"] in args.select
+                action = item["action"] if chosen else "skipped"
+                destination = item["destination"] or item["path"]
+                reason = f' — {item["reason"]}' if chosen and item["reason"] else ""
+                print(f'{item["id"]}: {action} [{item["status"]}] {destination}{reason}')
             if args.apply:
-                for result in flow.apply(store, bundle, plan):
+                results = flow.apply(store, bundle, plan, selected=args.select, approvals=approvals)
+                for result in results:
                     if result["backup"]:
                         print(f'{result["id"]}: backup {result["backup"]}')
-            elif any(item["action"] == "blocked" for item in plan):
+                    if result["action"] == "failed":
+                        print(f'{result["id"]}: failed: {result["error"]}', file=sys.stderr)
+                if any(result["action"] == "failed" for result in results):
+                    return 1
+            elif any(item["action"] == "blocked" and (args.select is None or item["id"] in args.select)
+                     for item in plan):
                 return 1
             else:
                 print("Preview only. Add --apply to write.")

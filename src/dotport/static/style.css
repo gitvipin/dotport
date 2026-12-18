@@ -49,3 +49,12 @@ label.option { display: block; margin: 5px 0; }
   nav button { padding: 5px 8px; }
   .local { display: none; }
 }
+.file-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; background: #111722; padding: 12px; }
+details { margin: 10px 0; }
+summary { cursor: pointer; overflow-wrap: anywhere; }
+.drop-zone { border-style: dashed; }
+.drop-zone input { margin: 0 12px 10px 0; max-width: 100%; }
+.table-scroll { overflow-x: auto; margin: 12px 0; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); }
+th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+td button { margin-top: 6px; }

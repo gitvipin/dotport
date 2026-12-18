@@ -21,7 +21,7 @@ function notice(content, error = false) {
   message.classList.toggle("error", error);
 }
 
-async function api(path, data) {
+async function api(path, data, download = false) {
   const options = data === undefined ? {} : {
     method: "POST",
     headers: {"Content-Type": "application/json", "X-DotPort-CSRF": status.csrf},
@@ -32,6 +32,9 @@ async function api(path, data) {
     response = await fetch(path, options);
   } catch {
     throw new Error("Cannot reach DotPort. Open the exact loopback URL printed by the running CLI, then refresh.");
+  }
+  if (download && response.ok && response.headers.get("Content-Type") === "application/zip") {
+    return response.blob();
   }
   if (!response.headers.get("Content-Type")?.includes("application/json")) {
     throw new Error("DotPort did not return a valid API response. Verify the loopback URL and refresh.");
@@ -201,57 +204,218 @@ async function history(currentGeneration) {
   }
 }
 
-function transfer() {
-  heading("Import / Export", "Move selected preferences between machines. Review settings before sharing.");
-  const outbound = card("Export settings");
-  const choices = [];
-  for (const item of status.targets.filter(readable)) {
-    const label = element("label", undefined, "option");
-    const input = element("input");
-    input.type = "checkbox";
-    label.append(input, ` ${item.category} · ${item.label}`);
-    outbound.append(label);
-    choices.push([item.id, input]);
-  }
-  if (!choices.length) outbound.append(element("p", "No existing settings to export."));
-  else outbound.append(button("Download dotport.json", async () => {
-    const ids = choices.filter(([, input]) => input.checked).map(([id]) => id);
-    const bundle = await api("/api/export", {ids});
-    const url = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], {type: "application/json"}));
-    const link = element("a");
-    link.href = url;
-    link.download = "dotport.json";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notice("Manifest prepared. Review it before sharing.");
-  }, true));
+function checkbox(label, disabled = false) {
+  const row = element("label", undefined, "option");
+  const input = element("input");
+  input.type = "checkbox";
+  input.disabled = disabled;
+  row.append(input, ` ${label}`);
+  return {row, input};
+}
 
-  const inbound = card("Import settings");
+function confirmDestination(id, path, verb) {
+  return confirm(`Allow DotPort to ${verb} through the ${id} link?\n\nResolved destination:\n${path}`);
+}
+
+function exportPage() {
+  heading("Export environment", "Select the settings you want to take to another machine.");
+  panel.append(element("p", "ZIP archives are not encrypted. Credential detection is best-effort. Review file contents before sharing; embedded paths are preserved and may need adjustment."));
+  const details = element("section");
+  const count = element("p");
+  count.setAttribute("aria-live", "polite");
+  const choices = [];
+  const groups = [];
+  const approvals = {};
+  let selectionRevision = 0;
+
+  function update() {
+    selectionRevision++;
+    details.replaceChildren();
+    for (const {input, group} of groups) {
+      const eligible = group.filter(choice => !choice.input.disabled);
+      const checked = eligible.filter(choice => choice.input.checked).length;
+      input.disabled = !eligible.length;
+      input.checked = checked > 0 && checked === eligible.length;
+      input.indeterminate = checked > 0 && checked < eligible.length;
+    }
+    count.textContent = `${choices.filter(choice => choice.input.checked).length} selected`;
+  }
+
+  const grid = element("div", undefined, "grid");
+  for (const category of new Set(status.targets.map(item => item.category))) {
+    const node = card(category);
+    const all = checkbox(`Select available ${category} files`);
+    const group = [];
+    groups.push({input: all.input, group});
+    all.input.addEventListener("change", () => {
+      for (const choice of group) {
+        if (!choice.input.disabled) choice.input.checked = all.input.checked;
+      }
+      update();
+    });
+    node.append(all.row);
+    for (const item of status.targets.filter(item => item.category === category)) {
+      const choice = checkbox(`${item.label} (${item.id}) · ${item.status}`, !readable(item));
+      choice.id = item.id;
+      choice.input.addEventListener("change", update);
+      group.push(choice);
+      choices.push(choice);
+      node.append(choice.row);
+      if (item.status === "approval-required") {
+        node.append(button(`Approve ${item.id} destination`, async () => {
+          if (!confirmDestination(item.id, item.destination, "read")) return;
+          approvals[item.id] = item.destination;
+          choice.input.disabled = false;
+          choice.row.lastChild.textContent = ` ${item.label} (${item.id}) · approved`;
+          update();
+        }));
+      }
+    }
+    grid.append(node);
+  }
+
+  panel.append(grid, count, button("Review selected files", async () => {
+    const ids = choices.filter(choice => choice.input.checked).map(choice => choice.id);
+    if (!ids.length) throw new Error("Select at least one configuration.");
+    const selectedApprovals = Object.fromEntries(ids.filter(id => approvals[id]).map(id => [id, approvals[id]]));
+    const request = {ids, approvals: selectedApprovals};
+    const version = selectionRevision;
+    details.replaceChildren();
+    const reviewed = await api("/api/export/review", request);
+    if (version !== selectionRevision) return;
+    for (const item of reviewed.items) {
+      const file = element("details");
+      file.append(element("summary", `${item.id} · ${item.destination || item.path}`));
+      if (item.warning) file.append(element("p", item.warning));
+      file.append(element("pre", item.content, "file-preview"));
+      details.append(file);
+    }
+    details.append(button("Download ZIP", async () => {
+      const blob = await api("/api/export/zip", {...request, review: reviewed.review}, true);
+      if (version !== selectionRevision) return;
+      const url = URL.createObjectURL(blob);
+      const link = element("a");
+      link.href = url;
+      link.download = "dotport-environment.zip";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      notice("ZIP downloaded. Keep it private and review it before sharing.");
+    }, true));
+  }), details);
+  update();
+}
+
+function encodeUpload(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => resolve(reader.result.split(",", 2)[1]));
+    reader.addEventListener("error", () => reject(new Error("Could not read the selected file.")));
+    reader.readAsDataURL(file);
+  });
+}
+
+function importPage() {
+  heading("Import environment", "Choose a DotPort ZIP or legacy dotport.json, preview the destination, and select what to apply.");
   const input = element("input");
   input.type = "file";
-  input.accept = ".json,application/json";
-  input.setAttribute("aria-label", "DotPort JSON manifest");
+  input.accept = ".zip,.json,application/zip,application/json";
+  input.setAttribute("aria-label", "DotPort archive or JSON manifest");
+  const drop = element("div", undefined, "card drop-zone");
+  const filename = element("p", "Select or drop one file here.");
   const preview = element("div");
-  input.addEventListener("change", () => preview.replaceChildren());
-  inbound.append(input, button("Preview import", async () => {
+  let file;
+  let revision = 0;
+  let upload;
+  let approvals = {};
+
+  function select(next) {
+    file = next;
+    upload = undefined;
+    approvals = {};
+    revision++;
+    filename.textContent = file ? file.name : "Select or drop one file here.";
     preview.replaceChildren();
-    const file = input.files[0];
-    if (!file || file.size > 8 * 1024 * 1024) throw new Error("Select a DotPort manifest up to 8 MiB.");
-    const bundle = JSON.parse(await file.text());
-    const result = await api("/api/import/preview", {bundle});
-    const rows = element("ul");
-    for (const item of result.plan) rows.append(element("li", `${item.id}: ${item.action}`));
-    preview.append(rows);
-    const apply = button("Apply import", async () => {
-      if (!confirm("Apply this plan? Replaced files will be backed up.")) return;
-      const applied = await api("/api/import/apply", {bundle, plan: result.plan});
-      await refresh();
-      notice(`Import complete: ${applied.results.filter(item => item.action !== "unchanged").length} changed.`);
-    }, true);
-    apply.disabled = result.plan.some(item => item.action === "blocked");
-    preview.append(apply);
-  }), preview);
-  panel.append(outbound, inbound);
+  }
+
+  async function showPreview() {
+    const current = ++revision;
+    preview.replaceChildren();
+    const kind = file?.name.toLowerCase().split(".").pop();
+    if (!["zip", "json"].includes(kind)) throw new Error("Select a .zip archive or .json manifest.");
+    if (file.size > 8 * 1024 * 1024 + (kind === "zip" ? 65536 : 0)) {
+      throw new Error("The selected file exceeds the import size limit.");
+    }
+    const encoded = upload ?? await encodeUpload(file);
+    if (current !== revision) return;
+    upload = encoded;
+    const request = {upload, kind, approvals: {...approvals}};
+    const {plan} = await api("/api/import/preview", request);
+    if (current !== revision) return;
+    const scroll = element("div", undefined, "table-scroll");
+    const table = element("table");
+    const head = table.createTHead().insertRow();
+    for (const title of ["Apply", "Configuration / target", "Current status", "Proposed action"]) {
+      const column = element("th", title);
+      column.scope = "col";
+      head.append(column);
+    }
+    const choices = [];
+    const body = table.createTBody();
+    for (const item of plan) {
+      const row = body.insertRow();
+      const choice = checkbox(item.id, ["blocked", "unchanged"].includes(item.action));
+      row.insertCell().append(choice.row);
+      choices.push({id: item.id, input: choice.input});
+      const target = row.insertCell();
+      target.append(element("code", item.path));
+      if (item.destination && item.destination !== item.path) {
+        target.append(element("div", `→ ${item.destination}`));
+      }
+      row.insertCell().textContent = item.status;
+      const action = row.insertCell();
+      action.append(element("strong", item.action));
+      if (item.reason) action.append(element("div", item.reason));
+      if (item.status === "approval-required" && item.destination) {
+        action.append(button(`Approve ${item.id} destination`, async () => {
+          if (!confirmDestination(item.id, item.destination, "read and write")) return;
+          approvals[item.id] = item.destination;
+          await showPreview();
+        }));
+      }
+    }
+    scroll.append(table);
+    preview.append(scroll, button("Apply selected configurations", async () => {
+      const selected = choices.filter(choice => choice.input.checked).map(choice => choice.id);
+      if (!selected.length) throw new Error("Select at least one configuration to apply.");
+      if (!confirm(`Apply ${selected.length} selected configuration(s)? Replaced files will be backed up.`)) return;
+      const applied = await api("/api/import/apply", {...request, plan, selected});
+      if (current !== revision) return;
+      preview.replaceChildren();
+      const results = card("Import results");
+      for (const result of applied.results) {
+        const backup = result.backup ? ` · Backup: ${result.backup}` : "";
+        const error = result.error ? ` · ${result.error}` : "";
+        results.append(element("p", `${result.id}: ${result.action}${backup}${error}`));
+      }
+      preview.append(results);
+      const failed = applied.results.some(result => result.action === "failed");
+      notice(failed ? "Some items failed. Review the results and preview again before retrying." : "Selected configurations applied.", failed);
+    }, true));
+  }
+
+  input.addEventListener("change", () => select(input.files[0]));
+  drop.addEventListener("dragover", event => event.preventDefault());
+  drop.addEventListener("drop", event => {
+    event.preventDefault();
+    if (event.dataTransfer.files.length !== 1) {
+      notice("Drop one archive or manifest at a time.", true);
+      return;
+    }
+    input.value = "";
+    select(event.dataTransfer.files[0]);
+  });
+  drop.append(filename, input, button("Preview import", showPreview));
+  panel.append(drop, preview);
 }
 
 async function render() {
@@ -260,7 +424,7 @@ async function render() {
   document.querySelector("#breadcrumb").textContent = `Workspace / ${page}`;
   const categories = [...new Set(status.targets.map(item => item.category))];
   navigation.replaceChildren();
-  for (const name of ["Overview", ...categories, "Backups", "Import / Export", "Utilities", "Settings"]) {
+  for (const name of ["Overview", "Export", "Import", ...categories, "Backups", "Utilities", "Settings"]) {
     const tab = button(name, async () => {
       if (name === page || !discard()) return;
       page = name;
@@ -282,8 +446,10 @@ async function render() {
     panel.append(grid);
   } else if (page === "Backups") {
     await history(current);
-  } else if (page === "Import / Export") {
-    transfer();
+  } else if (page === "Export") {
+    exportPage();
+  } else if (page === "Import") {
+    importPage();
   } else if (page === "Utilities") {
     heading("Utilities", "Use the CLI for environment diagnostics.");
     panel.append(element("code", "dotport doctor"));

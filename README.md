@@ -2,54 +2,63 @@
 
 **Your environment. Everywhere.**
 
-DotPort discovers, manages, backs up, and moves selected developer settings. v0.1.0 is a local-first CLI and browser UI for Linux and macOS. It requires Python 3.10 or newer and has no third-party runtime dependencies.
+DotPort moves selected developer settings from one machine to another. It also lets you discover, edit, back up, and restore those settings locally. It runs on Linux and macOS with Python 3.10+ and no third-party runtime dependencies.
 
-## Start locally
+## Installation and upgrade
 
-Install from this checkout in a virtual environment:
+Install DotPort in an activated virtual environment:
 
 ```sh
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install .
-dotport --help
-dotport discover
+pip install dotport
 dotport ui
 ```
 
-Open the exact loopback URL printed by `dotport ui`. DotPort uses your home directory by default. To try it without touching existing settings, create and use a separate root:
+Open the exact loopback URL printed by `dotport ui`.
+
+To upgrade, run this in the same environment where DotPort is installed:
 
 ```sh
-demo_root="$(mktemp -d)"
-printf '# Example Bash settings\n' > "$demo_root/.bashrc"
-dotport --root "$demo_root" discover
-dotport --root "$demo_root" ui --port 0
+pip install --upgrade dotport
 ```
 
-## What works in v0.1.0
+To install from source instead, run `python -m pip install .` from the DotPort checkout. Use `dotport --version` to check the installed version.
 
-- Discover supported Bash, aliases, Git, Vim, Screen, VS Code, Codex, and Claude Code settings from a fixed catalog.
-- View, edit, save, or load starter templates for supported UTF-8 files. CLI and UI use the same rules, including explicit approval of external symlink destinations for individual operations.
-- Back up and restore files under the selected root. Backups contain the original configuration data and stay local.
-- Export selected files to a `dotport.json` bundle and preview an import before applying it. Bundles contain configuration text; review them before sharing. The credential filter is not a complete secret scanner.
+## Move to a new machine
 
-DotPort uses its own manifest and backup directory names. It does not automatically import legacy Pandora manifests or backup stores.
+1. **Old machine:** Open **Export**, select your files or categories, and approve any external symlink destinations you recognize. Use **Review selected files** to examine the complete text, then **Download ZIP**.
+2. **Transfer:** Copy the ZIP to the new machine using a method you trust. The ZIP is **not encrypted**. DotPort blocks common credential patterns, but detection is best-effort. Embedded usernames, hosts, and paths are not removed or rewritten.
+3. **New machine:** Install DotPort and run `dotport ui`. Open **Import**, select or drop the ZIP, and choose **Preview import**.
+4. Select the changes to apply and confirm. DotPort backs up existing files before replacing them and reports the outcome for each selected item. Existing destination symlinks are preserved; source symlinks are not recreated.
+5. Review any machine-specific paths before launching the tools that use the imported settings.
 
-## Not implemented
-
-Automatic sync, scheduled backups, arbitrary file discovery, per-setting merges, and Windows support are not available in v0.1.0.
-
-See the [user guide](docs/USER_GUIDE.md), [CLI reference](docs/CLI_REFERENCE.md), [supported configurations](docs/CONFIGURATION_GUIDE.md), and [architecture](docs/ARCHITECTURE.md).
-
-## Local checks
+### CLI equivalent
 
 ```sh
-PYTHONPATH=src python -m unittest discover -s tests -v
-python -m build
+# Old machine
+dotport discover
+dotport export my-environment.zip alias bash git vim --review-only
+dotport view git
+dotport export my-environment.zip alias bash git vim
+
+# New machine
+dotport import my-environment.zip
+dotport import my-environment.zip --apply
+# Or apply just a subset:
+dotport import my-environment.zip --select alias --select vim --apply
 ```
 
-The build command uses the separately installed `build` frontend; it is not needed to run DotPort.
+A safe trial uses an isolated configuration root: `demo_root="$(mktemp -d)"`, then `dotport --root "$demo_root" ui --port 0`.
 
-## License
+## What DotPort manages
+
+The shared CLI/UI catalog covers shell aliases, Bash, Git, Vim, Screen, VS Code settings and keybindings, Codex, and Claude Code. DotPort transfers selected whole UTF-8 files, including their line endings, and still supports legacy `dotport.json` bundles. It uses Python's standard library and native HTML, CSS, and JavaScript. The browser connects only to the local loopback server. No account, telemetry, cloud storage, or external API is used.
+
+DotPort does not discover arbitrary files, copy application history or auth stores, install tools, merge preferences, reproduce source symlinks, or support Windows. A ZIP contains configuration text, not an entire machine image. Only supported default user paths are mapped; application- and project-specific overrides are not discovered.
+
+## Documentation
+
+- [User guide](docs/USER_GUIDE.md) · [CLI reference](docs/CLI_REFERENCE.md) · [Configuration support matrix](docs/CONFIGURATION_GUIDE.md)
+- [Migration and ZIP format](docs/MIGRATION.md) · [Backup and recovery](docs/RECOVERY.md) · [Privacy and security](docs/PRIVACY.md)
+- [Architecture](docs/ARCHITECTURE.md) · [Development and release checklist](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
 
 DotPort is released under the [MIT License](LICENSE).

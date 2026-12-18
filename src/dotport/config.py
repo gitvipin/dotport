@@ -165,7 +165,7 @@ class ConfigStore:
         for key, item in targets().items():
             try:
                 if self.status(item.path) in ("present", "symlink", "approval-required"):
-                    # Preserve P1 grouping for callers of ConfigStore.discover().
+                    # Preserve grouping by ID prefix for existing callers.
                     group = key.split("-", 1)[0]
                     found[group] = (*found.get(group, ()), item.path)
             except OSError:
@@ -272,10 +272,30 @@ class ConfigStore:
             if (old.st_dev, old.st_ino) != (new.st_dev, new.st_ino):
                 raise ConfigError("Configuration directory changed during the operation; reload before retrying")
 
-    def inspect(self, target: str, *, limit=None, approved=None):
+    def inspect(self, target: str, *, limit=None, approved=None, transfer=False, expected_binding=_UNSET):
         parts = _parts(target)
         location = self._locate(parts)
         details = self._details(parts, location, approved)
+        if transfer:
+            details["binding"] = location.binding
+            if approved is not None and (
+                location.status != "approval-required" or str(location.path) != approved
+            ):
+                raise ConfigError("Approved link destination changed; review it again")
+            if expected_binding is not _UNSET and expected_binding != location.binding:
+                raise ConfigError("Configuration link changed; review again")
+            # A catalog link must not turn a dedicated store into a transfer target.
+            resolved = (location.path.relative_to(self.root) if location.path.is_relative_to(self.root)
+                        else location.path)
+            components = {part.lower() for part in resolved.parts}
+            if components.intersection({
+                ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".git-credentials",
+                ".netrc", ".npmrc", ".pypirc", "auth.json", ".credentials.json",
+                "credentials", "credentials.json", "secrets.json", "keyrings",
+                "sessions", "history", "history.jsonl", ".bash_history", ".zsh_history",
+                "workspacestorage", "globalstorage", "hosts.yml", ".claude.json",
+            }):
+                raise ConfigError("Credential, session, and history stores cannot be transferred")
         if details["status"] not in ("present", "symlink"):
             return details, None, None
         data = self._read_location(parts, location, limit)
@@ -417,8 +437,12 @@ class ConfigStore:
                     "created_sha256": revision(data),
                 })
             mode = stat.S_IMODE(current.info.st_mode) if current else 0o600
-            _replace(directory, name, data, mode, current,
-                     lambda: self._check_location(parts, location, directory))
+            try:
+                _replace(directory, name, data, mode, current,
+                         lambda: self._check_location(parts, location, directory))
+            except (ConfigError, OSError) as exc:
+                exc.backup = backup_id
+                raise
             return {**result, "backup": backup_id}
 
     def restore(self, target: str, backup_id: str, *, approved=None) -> str | None:

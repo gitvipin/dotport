@@ -1,5 +1,6 @@
 """Loopback-only HTTP interface to the same workflows as the CLI."""
 
+import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 import json
@@ -9,7 +10,7 @@ import webbrowser
 
 from .config import ConfigError
 from .version import __version__
-from . import workflows as flow
+from . import archive, workflows as flow
 
 _ASSETS = {
     "/": ("index.html", "text/html"),
@@ -29,7 +30,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send(self, status, data, content_type="application/json"):
         self.send_response(status)
-        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        if content_type == "application/zip":
+            self.send_header("Content-Disposition", 'attachment; filename="dotport-environment.zip"')
+        else:
+            content_type += "; charset=utf-8"
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -88,15 +93,21 @@ class _Handler(BaseHTTPRequestHandler):
             if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal():
                 raise ConfigError("Expected a request length")
             length = int(lengths[0])
-            if not 0 < length <= flow.MAX_BUNDLE + 65536:
+            route = urlsplit(self.path).path
+            limit = flow.MAX_BUNDLE + 65536
+            if route in ("/api/import/preview", "/api/import/apply"):
+                limit = 4 * ((archive.MAX_ARCHIVE + 2) // 3) + 256 * 1024
+            if not 0 < length <= limit:
                 self._json(413, {"error": "Request exceeds the allowed size"})
                 return
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ConfigError("Expected a JSON object")
-            result = self._action(urlsplit(self.path).path, data)
+            result = self._action(route, data)
             if result is None:
                 self._json(404, {"error": "Unknown endpoint"})
+            elif route == "/api/export/zip":
+                self._send(200, result, "application/zip")
             else:
                 self._json(200, result)
         except (KeyError, TypeError, ValueError, RecursionError, OSError) as exc:
@@ -104,14 +115,34 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _action(self, route, data):
         store = self.server.store
-        if route == "/api/export":
-            bundle = flow.export_bundle(store, data["ids"])
-            flow.bundle_bytes(bundle)  # Enforce the same transfer limit as the CLI.
-            return bundle
-        if route == "/api/import/preview":
-            return {"plan": flow.preview(store, data["bundle"])}
-        if route == "/api/import/apply":
-            return {"results": flow.apply(store, data["bundle"], data["plan"])}
+        if route == "/api/export/review":
+            items = flow.review_export(store, data["ids"], approvals=data.get("approvals"))
+            return {"items": items, "review": flow.export_revisions(items)}
+        if route in ("/api/export", "/api/export/zip"):
+            review = data.get("review")
+            if route == "/api/export/zip" and not isinstance(review, list):
+                raise ConfigError("Review the export selection before downloading")
+            bundle = flow.export_bundle(store, data["ids"], approvals=data.get("approvals"), reviewed=review)
+            manifest = flow.bundle_bytes(bundle)
+            return archive.pack(manifest) if route.endswith("/zip") else bundle
+        if route in ("/api/import/preview", "/api/import/apply"):
+            if "upload" in data:
+                try:
+                    uploaded = base64.b64decode(data["upload"], validate=True)
+                except (TypeError, ValueError) as exc:
+                    raise ConfigError("Invalid archive upload") from exc
+                if data.get("kind") == "zip":
+                    uploaded = archive.unpack(uploaded)
+                elif data.get("kind") != "json":
+                    raise ConfigError("Select a .zip archive or dotport.json manifest")
+                bundle = flow.parse_bundle(uploaded)
+            else:
+                bundle = data["bundle"]  # Legacy JSON clients.
+            approvals = data.get("approvals")
+            if route.endswith("/preview"):
+                return {"plan": flow.preview(store, bundle, approvals=approvals)}
+            return {"results": flow.apply(store, bundle, data["plan"], selected=data.get("selected"),
+                                          approvals=approvals)}
         if route not in ("/api/open", "/api/save", "/api/template", "/api/backup", "/api/restore"):
             return None
         key = data["id"]
