@@ -60,3 +60,10 @@ th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: 
 td button { margin-top: 6px; }
 
 tr.inactive { color: var(--muted); background: #171d28; }
+
+[hidden] { display: none !important; }
+.configuration-preview { min-height: 5rem; }
+.syntax-comment { color: #a8b1c3; }
+.syntax-string { color: #a9e4c1; }
+.syntax-keyword, .syntax-section { color: #c5baff; }
+.syntax-number, .syntax-variable { color: #f4c592; }

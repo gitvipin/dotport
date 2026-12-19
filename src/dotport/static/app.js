@@ -77,6 +77,58 @@ function saved(result, verb) {
 
 const readable = item => ["present", "symlink"].includes(item.status);
 
+const syntax = {
+  shell: /(?<comment>#.*$)|(?<string>"(?:\\.|[^"\\])*"|'[^']*')|(?<keyword>\b(?:alias|export|source|function|if|then|else|fi|for|do|done|case|esac)\b)|(?<variable>\$[\w]+|\$\{[^}]*\})/gm,
+  json: /(?<comment>\/\/.*$|\/\*[\s\S]*?\*\/)|(?<string>"(?:\\.|[^"\\])*")|(?<keyword>\b(?:true|false|null)\b)|(?<number>-?\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b)/gim,
+  ini: /(?<comment>[#;].*$)|(?<string>"(?:\\.|[^"\\])*"|'[^']*')|(?<section>^\s*\[[^\r\n\]]+\])|(?<keyword>[\w.-]+(?=\s*=))/gm,
+  vim: /(?<comment>^\s*".*$)|(?<keyword>\b(?:set|let|syntax|filetype|map|noremap|nnoremap|autocmd|if|endif)\b)/gm,
+};
+
+const formats = {
+  Aliases: "shell", Shell: "shell", "VS Code": "json", Claude: "json",
+  Codex: "ini", Git: "ini", Vim: "vim", Screen: "shell",
+};
+
+function highlight(view, text, item) {
+  const pattern = syntax[formats[item.category]];
+  if (!pattern || text.length > 250000) {
+    // Keep large files readable without building thousands of DOM nodes.
+    view.textContent = text;
+    return;
+  }
+  const content = document.createDocumentFragment();
+  let offset = 0;
+  for (const match of text.matchAll(pattern)) {
+    content.append(text.slice(offset, match.index));
+    const type = Object.keys(match.groups).find(name => match.groups[name] !== undefined);
+    content.append(element("span", match[0], `syntax-${type}`));
+    offset = match.index + match[0].length;
+  }
+  content.append(text.slice(offset));
+  view.replaceChildren(content);
+}
+
+function preserveEndings(raw, before, after) {
+  // The textarea normalizes CR and CRLF. Carry intact line breaks through edits.
+  const endings = raw.match(/\r\n|\r|\n/g) || [];
+  const preferred = endings[0] || "\n";
+  let first = 0;
+  while (first < Math.min(before.length, after.length) && before[first] === after[first]) first++;
+  let tail = 0;
+  while (tail < Math.min(before.length, after.length) - first &&
+         before[before.length - tail - 1] === after[after.length - tail - 1]) tail++;
+  const prefixCount = before.slice(0, first).split("\n").length - 1;
+  const suffixCount = before.slice(before.length - tail).split("\n").length - 1;
+  const count = after.split("\n").length - 1;
+  let index = 0;
+  return after.replace(/\n/g, () => {
+    const position = index++;
+    if (position < prefixCount) return endings[position];
+    if (position >= count - suffixCount) return endings[endings.length - count + position];
+    return endings[position] && count === endings.length ? endings[position] : preferred;
+  });
+}
+
 async function configuration(item, node, currentGeneration, current, approvedDestination) {
   try {
     current ??= await api(`/api/config/${item.id}`);
@@ -119,14 +171,32 @@ async function configuration(item, node, currentGeneration, current, approvedDes
     const editor = element("textarea");
     editor.value = current.content;
     let baseline = editor.value;
+    let previous = baseline;
+    let raw = current.content;
+    const view = element("pre", undefined, "file-preview configuration-preview");
+    const viewing = current.status !== "missing";
+    const toggle = button(viewing ? "Edit file" : "View highlighted", () => {
+      editor.hidden = !editor.hidden;
+      view.hidden = !editor.hidden;
+      controls.hidden = editor.hidden;
+      toggle.textContent = editor.hidden ? "Edit file" : "View highlighted";
+      if (editor.hidden) highlight(view, raw, item);
+      else editor.focus();
+    });
+    editor.hidden = viewing;
+    view.hidden = !viewing;
+    if (viewing) highlight(view, raw, item);
     function update(result) {
       current = result;
       const listed = status.targets.find(entry => entry.id === item.id);
       listed.status = approvedDestination && current.status === "symlink" ? "approval-required" : current.status;
       listed.destination = current.destination;
       baseline = current.content.replace(/\r\n?/g, "\n");
-      if (editor.value === baseline) drafts.delete(item.id);
-      else drafts.add(item.id);
+      if (editor.value === baseline) {
+        raw = current.content;
+        previous = baseline;
+        drafts.delete(item.id);
+      } else drafts.add(item.id);
       badge.textContent = current.status;
       badge.className = `badge ${current.status}`;
       saveButton.textContent = current.status === "missing" ? "Create file" : "Save";
@@ -136,19 +206,21 @@ async function configuration(item, node, currentGeneration, current, approvedDes
     editor.spellcheck = false;
     editor.setAttribute("aria-label", item.label);
     editor.addEventListener("input", () => {
+      raw = editor.value === baseline ? current.content : preserveEndings(raw, previous, editor.value);
+      previous = editor.value;
       if (editor.value === baseline) drafts.delete(item.id);
       else drafts.add(item.id);
     });
-    node.append(editor);
+    node.append(toggle, view, editor);
+    const controls = element("span");
+    controls.hidden = viewing;
     const actions = element("div", undefined, "bar");
     const saveButton = button(current.status === "missing" ? "Create file" : "Save", async () => {
       if (editor.value === baseline && current.revision !== null) {
         notice("No change.");
         return;
       }
-      const crlf = current.content.includes("\r\n") && !current.content.replaceAll("\r\n", "").includes("\n");
-      const submitted = crlf ? editor.value.replaceAll("\n", "\r\n") : editor.value;
-      const result = await request("/api/save", {content: submitted});
+      const result = await request("/api/save", {content: raw});
       if (generation !== currentGeneration) return;
       update(result);
       saved(result, "Saved");
@@ -157,7 +229,8 @@ async function configuration(item, node, currentGeneration, current, approvedDes
       saved(await request("/api/backup"), "Backup created");
     });
     backupButton.hidden = !readable(current);
-    actions.append(saveButton, backupButton);
+    controls.append(saveButton);
+    actions.append(controls, backupButton);
     if (item.template) actions.append(button("Load template", async () => {
       if (!confirm("Replace this configuration with the example? Existing contents will be backed up.")) return;
       if (editor.value !== baseline && !confirm("Discard the unsaved edit?")) return;
@@ -165,6 +238,7 @@ async function configuration(item, node, currentGeneration, current, approvedDes
       if (generation !== currentGeneration) return;
       editor.value = result.content;
       update(result);
+      if (editor.hidden) highlight(view, raw, item);
       saved(result, "Template loaded");
     }));
     node.append(actions);
