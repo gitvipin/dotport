@@ -36,6 +36,7 @@
   <p>Run <code>dotport --help</code> and <code>dotport COMMAND --help</code> for exact usage. Use <code>list</code> or <code>discover</code> to find settings, <code>view</code> or <code>edit</code> to manage them, <code>backups</code> and <code>restore</code> for recovery, and <code>doctor</code> for diagnostics.</p>
   <h2 id="privacy">Privacy and security</h2>
   <p>DotPort does not execute imported files. Your tooling may interpret them later, so review what you import. ZIPs and backups are not encrypted. Credential detection is best-effort; embedded paths and personal details can remain. The UI listens on loopback only; use it on a trusted machine.</p>
+  <p>For an explicitly detached UI, use <code>dotport service start</code>, then <code>dotport service status</code> or <code>dotport service stop</code> with the same root.</p>
 </main>
 </body>
 </html>

@@ -64,6 +64,12 @@ def _parser():
     ui = commands.add_parser("ui", help="start the loopback web interface")
     ui.add_argument("--port", type=int, default=8765, help="local port (0 chooses a free port)")
     ui.add_argument("--open", action="store_true", help="open the browser after starting")
+    service = commands.add_parser("service", help="manage an optional background loopback UI")
+    lifecycle = service.add_subparsers(dest="action", required=True)
+    start = lifecycle.add_parser("start", help="start a detached UI for this root")
+    start.add_argument("--port", type=int, default=8765, help="local port (0 chooses a free port)")
+    lifecycle.add_parser("status", help="check this root's service")
+    lifecycle.add_parser("stop", help="gracefully stop this root's service")
     return parser
 
 
@@ -198,6 +204,9 @@ def _run(args, store):
                 return 1
             else:
                 print("Preview only. Add --apply to write.")
+        elif command == "service":
+            from .service import manage
+            manage(store, args.action, getattr(args, "port", 8765), args.verbose, args.log_file)
         elif command == "ui":
             if not 0 <= args.port <= 65535:
                 raise ConfigError("Port must be between 0 and 65535")
