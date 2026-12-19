@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dotport"
 dynamic = ["version"]
-description = "Take your settings with you."
+description = "Your environment. Everywhere."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
