@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DotPort Help</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="guide">
+<main class="content">
+  <a href="/">Back to DotPort</a>
+  <h1>DotPort Help</h1>
+  <nav aria-label="Help topics">
+    <a href="#start">Getting started</a>
+    <a href="#guide">User guide</a>
+    <a href="#supported">Supported configurations</a>
+    <a href="#manage">Configuration management</a>
+    <a href="#transfer">Export and import</a>
+    <a href="#recovery">Backup and recovery</a>
+    <a href="#cli">CLI reference</a>
+    <a href="#privacy">Privacy and security</a>
+  </nav>
+  <h2 id="start">Getting started</h2>
+  <p>Run <code>dotport ui</code> and open the exact loopback URL it prints. To manage a different existing directory, use <code>dotport --root DIRECTORY ui</code>.</p>
+  <h2 id="guide">User guide</h2>
+  <p>Use Configurations to find and edit settings, Backups for local recovery, Transfer to move selected files, and Settings for application preferences. Refresh to check for changes made outside DotPort.</p>
+  <h2 id="supported">Supported configurations</h2>
+  <p>Shared and local aliases, Bash startup and login files, Git preferences and local overrides, Vim, Screen, VS Code settings and keybindings, Codex settings and Claude Code user settings. Configurations shows the exact paths for your platform.</p>
+  <h2 id="manage">Configuration management</h2>
+  <p>Expand a configuration, select Edit file, and save. DotPort checks for intervening changes and backs up the displaced version. External links require explicit approval of the exact destination. Do not approve unexpected paths.</p>
+  <h2 id="transfer">Export and import</h2>
+  <p>In Transfer → Export, select files and review their contents before downloading a ZIP. In Transfer → Import, upload that ZIP or a legacy JSON manifest, preview the plan, then apply selected create and replace actions. Matching files are skipped, blocked actions need review, and changes are applied one file at a time.</p>
+  <h2 id="recovery">Backup and recovery</h2>
+  <p>Backups are local to the active root and are not portable ZIPs. Use Backups to filter and confirm a restore or undo a creation. A linked backup needs the original link binding; a creation undo refuses to remove a file that has since changed.</p>
+  <h2 id="cli">CLI reference</h2>
+  <p>Run <code>dotport --help</code> and <code>dotport COMMAND --help</code> for exact usage. Use <code>list</code> or <code>discover</code> to find settings, <code>view</code> or <code>edit</code> to manage them, <code>backups</code> and <code>restore</code> for recovery, and <code>doctor</code> for diagnostics.</p>
+  <h2 id="privacy">Privacy and security</h2>
+  <p>DotPort does not execute imported files. Your tooling may interpret them later, so review what you import. ZIPs and backups are not encrypted. Credential detection is best-effort; embedded paths and personal details can remain. The UI listens on loopback only; use it on a trusted machine.</p>
+  <p>For an explicitly detached UI, use <code>dotport service start</code>, then <code>dotport service status</code> or <code>dotport service stop</code> with the same root.</p>
+</main>
+</body>
+</html>

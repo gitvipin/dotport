@@ -4,7 +4,8 @@ const panel = document.querySelector("#panel");
 const navigation = document.querySelector("#navigation");
 const message = document.querySelector("#message");
 let status;
-let page = "Overview";
+let page = "Configurations";
+let transfer = "Export";
 let generation = 0;
 const drafts = new Set();
 
@@ -44,7 +45,7 @@ async function api(path, data, download = false) {
   return result;
 }
 
-function button(label, action, primary = false) {
+function button(label, action, primary = false, unavailable = () => false) {
   const item = element("button", label, primary ? "primary" : "");
   item.type = "button";
   item.addEventListener("click", async () => {
@@ -55,7 +56,7 @@ function button(label, action, primary = false) {
     } catch (error) {
       notice(error.message, true);
     } finally {
-      item.disabled = false;
+      item.disabled = unavailable();
     }
   });
   return item;
@@ -76,6 +77,58 @@ function saved(result, verb) {
 }
 
 const readable = item => ["present", "symlink"].includes(item.status);
+
+const syntax = {
+  shell: /(?<comment>#.*$)|(?<string>"(?:\\.|[^"\\])*"|'[^']*')|(?<keyword>\b(?:alias|export|source|function|if|then|else|fi|for|do|done|case|esac)\b)|(?<variable>\$[\w]+|\$\{[^}]*\})/gm,
+  json: /(?<comment>\/\/.*$|\/\*[\s\S]*?\*\/)|(?<string>"(?:\\.|[^"\\])*")|(?<keyword>\b(?:true|false|null)\b)|(?<number>-?\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b)/gim,
+  ini: /(?<comment>[#;].*$)|(?<string>"(?:\\.|[^"\\])*"|'[^']*')|(?<section>^\s*\[[^\r\n\]]+\])|(?<keyword>[\w.-]+(?=\s*=))/gm,
+  vim: /(?<comment>^\s*".*$)|(?<keyword>\b(?:set|let|syntax|filetype|map|noremap|nnoremap|autocmd|if|endif)\b)/gm,
+};
+
+const formats = {
+  Aliases: "shell", Shell: "shell", "VS Code": "json", Claude: "json",
+  Codex: "ini", Git: "ini", Vim: "vim", Screen: "shell",
+};
+
+function highlight(view, text, item) {
+  const pattern = syntax[formats[item.category]];
+  if (!pattern || text.length > 250000) {
+    // Keep large files readable without building thousands of DOM nodes.
+    view.textContent = text;
+    return;
+  }
+  const content = document.createDocumentFragment();
+  let offset = 0;
+  for (const match of text.matchAll(pattern)) {
+    content.append(text.slice(offset, match.index));
+    const type = Object.keys(match.groups).find(name => match.groups[name] !== undefined);
+    content.append(element("span", match[0], `syntax-${type}`));
+    offset = match.index + match[0].length;
+  }
+  content.append(text.slice(offset));
+  view.replaceChildren(content);
+}
+
+function preserveEndings(raw, before, after) {
+  // The textarea normalizes CR and CRLF. Carry intact line breaks through edits.
+  const endings = raw.match(/\r\n|\r|\n/g) || [];
+  const preferred = endings[0] || "\n";
+  let first = 0;
+  while (first < Math.min(before.length, after.length) && before[first] === after[first]) first++;
+  let tail = 0;
+  while (tail < Math.min(before.length, after.length) - first &&
+         before[before.length - tail - 1] === after[after.length - tail - 1]) tail++;
+  const prefixCount = before.slice(0, first).split("\n").length - 1;
+  const suffixCount = before.slice(before.length - tail).split("\n").length - 1;
+  const count = after.split("\n").length - 1;
+  let index = 0;
+  return after.replace(/\n/g, () => {
+    const position = index++;
+    if (position < prefixCount) return endings[position];
+    if (position >= count - suffixCount) return endings[endings.length - count + position];
+    return endings[position] && count === endings.length ? endings[position] : preferred;
+  });
+}
 
 async function configuration(item, node, currentGeneration, current, approvedDestination) {
   try {
@@ -119,14 +172,33 @@ async function configuration(item, node, currentGeneration, current, approvedDes
     const editor = element("textarea");
     editor.value = current.content;
     let baseline = editor.value;
+    let previous = baseline;
+    let raw = current.content;
+    const view = element("pre", undefined, "file-preview configuration-preview");
+    const viewing = current.status !== "missing";
+    const toggle = button(viewing ? "Edit file" : "View highlighted", () => {
+      editor.hidden = !editor.hidden;
+      view.hidden = !editor.hidden;
+      controls.hidden = editor.hidden;
+      toggle.textContent = editor.hidden ? "Edit file" : "View highlighted";
+      if (editor.hidden) highlight(view, raw, item);
+      else editor.focus();
+    });
+    editor.hidden = viewing;
+    view.hidden = !viewing;
+    if (viewing) highlight(view, raw, item);
     function update(result) {
       current = result;
       const listed = status.targets.find(entry => entry.id === item.id);
       listed.status = approvedDestination && current.status === "symlink" ? "approval-required" : current.status;
       listed.destination = current.destination;
+      node.dispatchEvent(new Event("configuration-change"));
       baseline = current.content.replace(/\r\n?/g, "\n");
-      if (editor.value === baseline) drafts.delete(item.id);
-      else drafts.add(item.id);
+      if (editor.value === baseline) {
+        raw = current.content;
+        previous = baseline;
+        drafts.delete(item.id);
+      } else drafts.add(item.id);
       badge.textContent = current.status;
       badge.className = `badge ${current.status}`;
       saveButton.textContent = current.status === "missing" ? "Create file" : "Save";
@@ -136,19 +208,21 @@ async function configuration(item, node, currentGeneration, current, approvedDes
     editor.spellcheck = false;
     editor.setAttribute("aria-label", item.label);
     editor.addEventListener("input", () => {
+      raw = editor.value === baseline ? current.content : preserveEndings(raw, previous, editor.value);
+      previous = editor.value;
       if (editor.value === baseline) drafts.delete(item.id);
       else drafts.add(item.id);
     });
-    node.append(editor);
+    node.append(toggle, view, editor);
+    const controls = element("span");
+    controls.hidden = viewing;
     const actions = element("div", undefined, "bar");
     const saveButton = button(current.status === "missing" ? "Create file" : "Save", async () => {
       if (editor.value === baseline && current.revision !== null) {
         notice("No change.");
         return;
       }
-      const crlf = current.content.includes("\r\n") && !current.content.replaceAll("\r\n", "").includes("\n");
-      const submitted = crlf ? editor.value.replaceAll("\n", "\r\n") : editor.value;
-      const result = await request("/api/save", {content: submitted});
+      const result = await request("/api/save", {content: raw});
       if (generation !== currentGeneration) return;
       update(result);
       saved(result, "Saved");
@@ -157,7 +231,8 @@ async function configuration(item, node, currentGeneration, current, approvedDes
       saved(await request("/api/backup"), "Backup created");
     });
     backupButton.hidden = !readable(current);
-    actions.append(saveButton, backupButton);
+    controls.append(saveButton);
+    actions.append(controls, backupButton);
     if (item.template) actions.append(button("Load template", async () => {
       if (!confirm("Replace this configuration with the example? Existing contents will be backed up.")) return;
       if (editor.value !== baseline && !confirm("Discard the unsaved edit?")) return;
@@ -165,6 +240,7 @@ async function configuration(item, node, currentGeneration, current, approvedDes
       if (generation !== currentGeneration) return;
       editor.value = result.content;
       update(result);
+      if (editor.hidden) highlight(view, raw, item);
       saved(result, "Template loaded");
     }));
     node.append(actions);
@@ -174,34 +250,56 @@ async function configuration(item, node, currentGeneration, current, approvedDes
 }
 
 async function history(currentGeneration) {
-  heading("Backups", "Restore an earlier version or undo a file created by DotPort.");
+  heading("Backups", "Local recovery records, not portable ZIP exports.");
+  panel.append(element("code", status.root));
   const {backups} = await api("/api/backups");
   if (generation !== currentGeneration) return;
-  if (!backups.length) panel.append(element("p", "No backups yet."));
-  for (const record of backups) {
-    const node = card(record.target || "Unreadable backup");
-    node.append(element("p", `${new Date(record.time * 1000).toLocaleString()} · ${record.kind}`),
-                element("code", record.id));
-    if (record.destination) node.append(element("code", record.destination));
-    const item = status.targets.find(entry => entry.path === `${status.root.replace(/\/$/, "")}/${record.target}`);
-    if (item) {
-      const actions = element("div", undefined, "bar");
-      actions.append(button(record.kind === "created" ? "Undo creation" : "Restore", async () => {
-        const latest = (await api("/api/status")).targets.find(entry => entry.id === item.id);
-        const destination = record.destination ? ` at ${record.destination}` : "";
-        if (record.destination && latest.destination !== record.destination) {
-          throw new Error("The link no longer points to the destination in this backup.");
-        }
-        if (!confirm(`Restore ${item.label}${destination} from this backup?`)) return;
-        const result = await api("/api/restore", {id: item.id, backup: record.id,
-          approved_destination: record.destination || undefined});
-        await refresh();
-        saved(result, "Restored");
-      }));
-      node.append(actions);
-    }
-    panel.append(node);
+  const filter = element("select");
+  filter.setAttribute("aria-label", "Filter backups by configuration");
+  filter.append(element("option", "All configurations"));
+  for (const [key, label] of new Map(backups.filter(row => row.configuration)
+    .map(row => [row.configuration, row.label]))) {
+    const option = element("option", label);
+    option.value = key;
+    filter.append(option);
   }
+  const listing = element("div");
+  panel.append(filter, listing);
+  function list() {
+    listing.replaceChildren();
+    const records = filter.selectedIndex ? backups.filter(row => row.configuration === filter.value) : backups;
+    if (!records.length) listing.append(element("p", "No local backups for this selection."));
+    for (const record of records) {
+      const node = card(record.label || (record.target ? "Uncatalogued configuration" : "Unreadable backup"));
+      const kind = {file: "File snapshot", linked: "Linked file snapshot", created: "Creation undo", invalid: "Invalid record"};
+      if (record.target) node.append(element("p", record.target));
+      node.append(element("p", `${new Date(record.time * 1000).toLocaleString()} · ${kind[record.kind]}`),
+        element("code", record.id));
+      if (record.destination) node.append(element("p", record.destination));
+      const availability = !record.target ? "Unavailable: invalid or damaged record."
+        : !record.configuration ? "Not in the browser catalog; no browser restore."
+        : record.restorable ? "Available for recovery." : "Current target does not match restore requirements.";
+      node.append(element("p", availability));
+      if (record.restorable) {
+        node.append(button(record.kind === "created" ? "Undo creation" : "Restore", async () => {
+          const target = record.destination || record.target;
+          if (!confirm(`Restore ${record.label} at ${target} using backup ${record.id}?`)) return;
+          const result = await api("/api/restore", {id: record.configuration, backup: record.id,
+            approved_destination: record.destination || undefined});
+          await historyRefresh();
+          saved(result, "Recovery completed");
+        }));
+      }
+      listing.append(node);
+    }
+  }
+  async function historyRefresh() {
+    const response = await api("/api/backups");
+    backups.splice(0, backups.length, ...response.backups);
+    list();
+  }
+  filter.addEventListener("change", list);
+  list();
 }
 
 function checkbox(label, disabled = false) {
@@ -363,7 +461,9 @@ function importPage() {
     const body = table.createTBody();
     for (const item of plan) {
       const row = body.insertRow();
-      const choice = checkbox(item.id, ["blocked", "unchanged"].includes(item.action));
+      const actionable = ["create", "replace"].includes(item.action);
+      row.classList.toggle("inactive", !actionable);
+      const choice = checkbox(item.id, !actionable);
       row.insertCell().append(choice.row);
       choices.push({id: item.id, input: choice.input});
       const target = row.insertCell();
@@ -374,6 +474,7 @@ function importPage() {
       row.insertCell().textContent = item.status;
       const action = row.insertCell();
       action.append(element("strong", item.action));
+      if (item.action === "unchanged") action.append(element("div", "Already matches the imported file."));
       if (item.reason) action.append(element("div", item.reason));
       if (item.status === "approval-required" && item.destination) {
         action.append(button(`Approve ${item.id} destination`, async () => {
@@ -384,8 +485,11 @@ function importPage() {
       }
     }
     scroll.append(table);
-    preview.append(scroll, button("Apply selected configurations", async () => {
-      const selected = choices.filter(choice => choice.input.checked).map(choice => choice.id);
+    const eligible = choices.filter(choice => !choice.input.disabled);
+    const selectedChoices = () => eligible.filter(choice => choice.input.checked);
+    const all = checkbox("Select all actionable configurations", !eligible.length);
+    const apply = button("Apply selected configurations", async () => {
+      const selected = selectedChoices().map(choice => choice.id);
       if (!selected.length) throw new Error("Select at least one configuration to apply.");
       if (!confirm(`Apply ${selected.length} selected configuration(s)? Replaced files will be backed up.`)) return;
       const applied = await api("/api/import/apply", {...request, plan, selected});
@@ -400,7 +504,25 @@ function importPage() {
       preview.append(results);
       const failed = applied.results.some(result => result.action === "failed");
       notice(failed ? "Some items failed. Review the results and preview again before retrying." : "Selected configurations applied.", failed);
-    }, true));
+    }, true, () => !selectedChoices().length);
+    function updateSelection() {
+      const count = selectedChoices().length;
+      all.input.checked = count > 0 && count === eligible.length;
+      all.input.indeterminate = count > 0 && count < eligible.length;
+      apply.disabled = count === 0;
+    }
+    all.input.addEventListener("change", () => {
+      for (const {input} of eligible) input.checked = all.input.checked;
+      updateSelection();
+    });
+    for (const {input} of eligible) input.addEventListener("change", updateSelection);
+    preview.append(all.row, scroll, apply);
+    if (plan.length && plan.every(item => item.action === "unchanged")) {
+      preview.append(element("p", "All imported configurations are already up to date."));
+    } else if (!eligible.length) {
+      preview.append(element("p", "There are no changes available to apply."));
+    }
+    updateSelection();
   }
 
   input.addEventListener("change", () => select(input.files[0]));
@@ -418,13 +540,100 @@ function importPage() {
   panel.append(drop, preview);
 }
 
+function configurations(current) {
+  heading("Configurations", "Find a file and open it to view, edit or back it up.");
+  const search = element("input");
+  search.type = "search";
+  search.placeholder = "Search configurations";
+  search.setAttribute("aria-label", "Search configurations");
+  const state = element("select");
+  state.setAttribute("aria-label", "Filter by status");
+  for (const [value, label] of [["", "All statuses"], ["present", "Present"], ["symlink", "Linked"],
+    ["missing", "Missing"], ["approval-required", "Needs approval"], ["problem", "Unavailable"]]) {
+    const option = element("option", label);
+    option.value = value;
+    state.append(option);
+  }
+  const filters = element("div", undefined, "bar");
+  filters.append(search, state);
+  const empty = element("p", "No matching configurations.");
+  empty.hidden = true;
+  panel.append(filters, empty);
+  const groups = {
+    "Shell": ["Aliases", "Shell"],
+    "Development tools": ["Git", "Vim", "Screen"],
+    "Editors": ["VS Code"],
+    "AI tools": ["Codex", "Claude"],
+  };
+  const listings = [];
+  for (const [name, categories] of Object.entries(groups)) {
+    const group = element("details", undefined, "card");
+    group.open = true;
+    group.append(element("summary", name));
+    const rows = [];
+    for (const item of status.targets.filter(item => categories.includes(item.category))) {
+      const file = element("details", undefined, "configuration");
+      const summary = element("summary", `${item.category} · ${item.label}`);
+      const badge = element("span", item.status, `badge ${item.status}`);
+      summary.append(badge);
+      file.append(summary);
+      const editor = element("div");
+      file.append(editor);
+      file.addEventListener("toggle", async () => {
+        if (!file.open || editor.hasChildNodes()) return;
+        const loading = element("p", "Loading configuration…");
+        editor.append(loading);
+        await configuration(item, editor, current);
+        loading.remove();
+        editor.addEventListener("configuration-change", () => {
+          badge.textContent = item.status;
+          badge.className = `badge ${item.status}`;
+        });
+      });
+      rows.push({file, item});
+      group.append(file);
+    }
+    listings.push({group, rows});
+    panel.append(group);
+  }
+  function filter() {
+    const query = search.value.trim().toLowerCase();
+    for (const {group, rows} of listings) {
+      for (const {file, item} of rows) {
+        const matchesStatus = !state.value || state.value === item.status ||
+          (state.value === "problem" && ["broken", "circular", "unsupported", "unreadable"].includes(item.status));
+        file.hidden = !matchesStatus || ![item.label, item.category, item.path, item.id]
+          .some(value => value.toLowerCase().includes(query));
+      }
+      group.hidden = rows.every(({file}) => file.hidden);
+    }
+    empty.hidden = listings.some(({group}) => !group.hidden);
+  }
+  search.addEventListener("input", filter);
+  state.addEventListener("change", filter);
+}
+
+function settingsPage() {
+  heading("Settings", `DotPort ${status.version} · Loopback only`);
+  panel.append(element("p", "Configuration root"), element("code", status.root),
+    element("p", "To change roots, restart with --root DIRECTORY before ui."));
+  const choice = checkbox("Confirm before leaving a page with unsaved edits");
+  choice.input.checked = status.settings.confirm_discard;
+  panel.append(choice.row, button("Save preferences", async () => {
+    const result = await api("/api/settings", {settings: {confirm_discard: choice.input.checked}});
+    status.settings = result.settings;
+    status.settings_warning = null;
+    notice("Preferences saved.");
+  }, true));
+  if (status.settings_warning) notice(status.settings_warning, true);
+}
+
 async function render() {
   const current = ++generation;
   panel.replaceChildren();
-  document.querySelector("#breadcrumb").textContent = `Workspace / ${page}`;
-  const categories = [...new Set(status.targets.map(item => item.category))];
+  document.querySelector("#breadcrumb").textContent = page;
   navigation.replaceChildren();
-  for (const name of ["Overview", "Export", "Import", ...categories, "Backups", "Utilities", "Settings"]) {
+  for (const name of ["Configurations", "Backups", "Transfer", "Settings", "Help"]) {
     const tab = button(name, async () => {
       if (name === page || !discard()) return;
       page = name;
@@ -433,42 +642,33 @@ async function render() {
     if (name === page) tab.setAttribute("aria-current", "page");
     navigation.append(tab);
   }
-  if (page === "Overview") {
-    heading("Developer environment", "View, edit and back up your local tool preferences.");
-    const grid = element("div", undefined, "grid");
-    for (const category of categories) {
-      const group = status.targets.filter(item => item.category === category);
-      const node = card(category);
-      node.append(element("p", `${group.filter(item => readable(item) || item.status === "approval-required").length} of ${group.length} files found`),
-        button(`Open ${category}`, async () => { page = category; await render(); }));
-      grid.append(node);
-    }
-    panel.append(grid);
+  if (page === "Configurations") {
+    configurations(current);
   } else if (page === "Backups") {
     await history(current);
-  } else if (page === "Export") {
-    exportPage();
-  } else if (page === "Import") {
-    importPage();
-  } else if (page === "Utilities") {
-    heading("Utilities", "Use the CLI for environment diagnostics.");
-    panel.append(element("code", "dotport doctor"));
+  } else if (page === "Transfer") {
+    const controls = element("div", undefined, "bar");
+    controls.setAttribute("aria-label", "Transfer mode");
+    for (const mode of ["Export", "Import"]) {
+      const tab = button(mode, async () => { transfer = mode; await render(); }, mode === transfer);
+      tab.setAttribute("aria-pressed", String(mode === transfer));
+      controls.append(tab);
+    }
+    panel.append(controls);
+    if (transfer === "Export") exportPage();
+    else importPage();
   } else if (page === "Settings") {
-    heading("Workspace settings", `DotPort ${status.version} · Loopback only`);
-    panel.append(element("p", "Configuration root"), element("code", status.root));
-    panel.append(element("p", "To manage a different directory, restart DotPort with --root before ui."));
-  } else {
-    heading(page, "Only the files listed here are managed.");
-    await Promise.all(status.targets.filter(item => item.category === page).map(item => {
-      const node = card(item.label);
-      panel.append(node);
-      return configuration(item, node, current);
-    }));
+    settingsPage();
+  } else if (page === "Help") {
+    heading("Help", "Read DotPort’s documentation offline.");
+    const guide = element("a", "Open the user guide and CLI reference");
+    guide.href = "/help";
+    panel.append(guide);
   }
 }
 
 function discard() {
-  if (drafts.size && !confirm("Discard unsaved edits?")) return false;
+  if (drafts.size && status.settings.confirm_discard && !confirm("Discard unsaved edits?")) return false;
   drafts.clear();
   return true;
 }
