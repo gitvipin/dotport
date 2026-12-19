@@ -26,3 +26,5 @@ DotPort backs up an existing file before replacing it. **Backups** shows saved f
 Use **Export** to review and download selected settings. Use **Import** on the destination to preview and explicitly apply the files you want. A missing file can be created; a different file is backed up and replaced; an identical file needs no write. A blocked file can be left out while you apply other entries.
 
 See the [migration guide](MIGRATION.md) for the ZIP and legacy JSON workflows and [backup and recovery](RECOVERY.md) for undoing changes.
+
+In the browser import preview, Select All selects only files to create or replace. Matching files need no action; blocked rows explain what prevents import.

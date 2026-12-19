@@ -192,6 +192,23 @@ class PortabilityTests(unittest.TestCase):
         self.assertFalse((self.destination / ".aliases").exists())
         self.assertTrue((self.destination / ".vimrc").is_symlink())
 
+    def test_import_preview_mixed_and_already_current(self):
+        ids = ["alias", "bash", "git", "vim"]
+        for key in ids:
+            flow.save(self.a, key, "# incoming", None)
+        flow.save(self.b, "alias", "# incoming", None)
+        flow.save(self.b, "bash", "# old", None)
+        (self.destination / ".vimrc").symlink_to("missing")
+        bundle = flow.export_bundle(self.a, ids)
+        plan = flow.preview(self.b, bundle)
+        self.assertEqual({row["id"]: row["action"] for row in plan},
+                         dict(alias="unchanged", bash="replace", git="create", vim="blocked"))
+        flow.apply(self.b, bundle, plan, selected=["bash", "git"])
+        current = flow.export_bundle(self.a, ids[:-1])
+        plan = flow.preview(self.b, current)
+        self.assertTrue(all(row["action"] == "unchanged" for row in plan))
+        self.assertTrue(all(row["backup"] is None for row in flow.apply(self.b, current, plan)))
+
 
 class ArchiveTests(unittest.TestCase):
     @staticmethod

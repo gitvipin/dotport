@@ -44,7 +44,7 @@ async function api(path, data, download = false) {
   return result;
 }
 
-function button(label, action, primary = false) {
+function button(label, action, primary = false, unavailable = () => false) {
   const item = element("button", label, primary ? "primary" : "");
   item.type = "button";
   item.addEventListener("click", async () => {
@@ -55,7 +55,7 @@ function button(label, action, primary = false) {
     } catch (error) {
       notice(error.message, true);
     } finally {
-      item.disabled = false;
+      item.disabled = unavailable();
     }
   });
   return item;
@@ -363,7 +363,9 @@ function importPage() {
     const body = table.createTBody();
     for (const item of plan) {
       const row = body.insertRow();
-      const choice = checkbox(item.id, ["blocked", "unchanged"].includes(item.action));
+      const actionable = ["create", "replace"].includes(item.action);
+      row.classList.toggle("inactive", !actionable);
+      const choice = checkbox(item.id, !actionable);
       row.insertCell().append(choice.row);
       choices.push({id: item.id, input: choice.input});
       const target = row.insertCell();
@@ -374,6 +376,7 @@ function importPage() {
       row.insertCell().textContent = item.status;
       const action = row.insertCell();
       action.append(element("strong", item.action));
+      if (item.action === "unchanged") action.append(element("div", "Already matches the imported file."));
       if (item.reason) action.append(element("div", item.reason));
       if (item.status === "approval-required" && item.destination) {
         action.append(button(`Approve ${item.id} destination`, async () => {
@@ -384,8 +387,11 @@ function importPage() {
       }
     }
     scroll.append(table);
-    preview.append(scroll, button("Apply selected configurations", async () => {
-      const selected = choices.filter(choice => choice.input.checked).map(choice => choice.id);
+    const eligible = choices.filter(choice => !choice.input.disabled);
+    const selectedChoices = () => eligible.filter(choice => choice.input.checked);
+    const all = checkbox("Select all actionable configurations", !eligible.length);
+    const apply = button("Apply selected configurations", async () => {
+      const selected = selectedChoices().map(choice => choice.id);
       if (!selected.length) throw new Error("Select at least one configuration to apply.");
       if (!confirm(`Apply ${selected.length} selected configuration(s)? Replaced files will be backed up.`)) return;
       const applied = await api("/api/import/apply", {...request, plan, selected});
@@ -400,7 +406,25 @@ function importPage() {
       preview.append(results);
       const failed = applied.results.some(result => result.action === "failed");
       notice(failed ? "Some items failed. Review the results and preview again before retrying." : "Selected configurations applied.", failed);
-    }, true));
+    }, true, () => !selectedChoices().length);
+    function updateSelection() {
+      const count = selectedChoices().length;
+      all.input.checked = count > 0 && count === eligible.length;
+      all.input.indeterminate = count > 0 && count < eligible.length;
+      apply.disabled = count === 0;
+    }
+    all.input.addEventListener("change", () => {
+      for (const {input} of eligible) input.checked = all.input.checked;
+      updateSelection();
+    });
+    for (const {input} of eligible) input.addEventListener("change", updateSelection);
+    preview.append(all.row, scroll, apply);
+    if (plan.length && plan.every(item => item.action === "unchanged")) {
+      preview.append(element("p", "All imported configurations are already up to date."));
+    } else if (!eligible.length) {
+      preview.append(element("p", "There are no changes available to apply."));
+    }
+    updateSelection();
   }
 
   input.addEventListener("change", () => select(input.files[0]));

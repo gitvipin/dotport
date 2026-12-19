@@ -58,3 +58,5 @@ summary { cursor: pointer; overflow-wrap: anywhere; }
 table { width: 100%; border-collapse: collapse; background: var(--surface); }
 th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 td button { margin-top: 6px; }
+
+tr.inactive { color: var(--muted); background: #171d28; }
