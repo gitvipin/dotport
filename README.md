@@ -1,6 +1,6 @@
 # DotPort
 
-**Your environment. Everywhere.**
+**Take your settings with you.**
 
 DotPort moves selected developer settings from one machine to another. It also lets you discover, edit, back up, and restore those settings locally. It runs on Linux and macOS with Python 3.10+ and no third-party runtime dependencies.
 

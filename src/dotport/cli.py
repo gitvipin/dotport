@@ -17,7 +17,7 @@ from . import workflows as flow
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="dotport", description="Your environment. Everywhere.")
+    parser = argparse.ArgumentParser(prog="dotport", description="Take your settings with you.")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", type=Path, help="existing configuration root (default: home)")
     commands = parser.add_subparsers(dest="command", required=True)
