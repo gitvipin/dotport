@@ -70,9 +70,12 @@ class _Handler(BaseHTTPRequestHandler):
                                  "settings": settings, "settings_warning": warning,
                                  "targets": flow.inventory(self.server.store), "csrf": self.server.token})
             elif route == "/api/backups":
-                supported = {item.path for item in flow.CATALOG.values()}
-                backups = [item for item in self.server.store.backups()
-                           if item["target"] is None or item["target"] in supported]
+                catalog = {item.path: (key, item.label) for key, item in flow.CATALOG.items()}
+                backups = self.server.store.backups()
+                for record in backups:
+                    key, label = catalog.get(record["target"], (None, None))
+                    record.update(configuration=key, label=label)
+                    record["restorable"] = bool(key and record.get("restorable"))
                 self._json(200, {"backups": backups})
             elif route.startswith("/api/config/"):
                 self._json(200, flow.inspect(self.server.store, route.removeprefix("/api/config/")))

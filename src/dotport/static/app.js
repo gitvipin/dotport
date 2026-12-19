@@ -174,34 +174,56 @@ async function configuration(item, node, currentGeneration, current, approvedDes
 }
 
 async function history(currentGeneration) {
-  heading("Backups", "Restore an earlier version or undo a file created by DotPort.");
+  heading("Backups", "Local recovery records, not portable ZIP exports.");
+  panel.append(element("code", status.root));
   const {backups} = await api("/api/backups");
   if (generation !== currentGeneration) return;
-  if (!backups.length) panel.append(element("p", "No backups yet."));
-  for (const record of backups) {
-    const node = card(record.target || "Unreadable backup");
-    node.append(element("p", `${new Date(record.time * 1000).toLocaleString()} · ${record.kind}`),
-                element("code", record.id));
-    if (record.destination) node.append(element("code", record.destination));
-    const item = status.targets.find(entry => entry.path === `${status.root.replace(/\/$/, "")}/${record.target}`);
-    if (item) {
-      const actions = element("div", undefined, "bar");
-      actions.append(button(record.kind === "created" ? "Undo creation" : "Restore", async () => {
-        const latest = (await api("/api/status")).targets.find(entry => entry.id === item.id);
-        const destination = record.destination ? ` at ${record.destination}` : "";
-        if (record.destination && latest.destination !== record.destination) {
-          throw new Error("The link no longer points to the destination in this backup.");
-        }
-        if (!confirm(`Restore ${item.label}${destination} from this backup?`)) return;
-        const result = await api("/api/restore", {id: item.id, backup: record.id,
-          approved_destination: record.destination || undefined});
-        await refresh();
-        saved(result, "Restored");
-      }));
-      node.append(actions);
-    }
-    panel.append(node);
+  const filter = element("select");
+  filter.setAttribute("aria-label", "Filter backups by configuration");
+  filter.append(element("option", "All configurations"));
+  for (const [key, label] of new Map(backups.filter(row => row.configuration)
+    .map(row => [row.configuration, row.label]))) {
+    const option = element("option", label);
+    option.value = key;
+    filter.append(option);
   }
+  const listing = element("div");
+  panel.append(filter, listing);
+  function list() {
+    listing.replaceChildren();
+    const records = filter.selectedIndex ? backups.filter(row => row.configuration === filter.value) : backups;
+    if (!records.length) listing.append(element("p", "No local backups for this selection."));
+    for (const record of records) {
+      const node = card(record.label || (record.target ? "Uncatalogued configuration" : "Unreadable backup"));
+      const kind = {file: "File snapshot", linked: "Linked file snapshot", created: "Creation undo", invalid: "Invalid record"};
+      if (record.target) node.append(element("p", record.target));
+      node.append(element("p", `${new Date(record.time * 1000).toLocaleString()} · ${kind[record.kind]}`),
+        element("code", record.id));
+      if (record.destination) node.append(element("p", record.destination));
+      const availability = !record.target ? "Unavailable: invalid or damaged record."
+        : !record.configuration ? "Not in the browser catalog; no browser restore."
+        : record.restorable ? "Available for recovery." : "Current target does not match restore requirements.";
+      node.append(element("p", availability));
+      if (record.restorable) {
+        node.append(button(record.kind === "created" ? "Undo creation" : "Restore", async () => {
+          const target = record.destination || record.target;
+          if (!confirm(`Restore ${record.label} at ${target} using backup ${record.id}?`)) return;
+          const result = await api("/api/restore", {id: record.configuration, backup: record.id,
+            approved_destination: record.destination || undefined});
+          await historyRefresh();
+          saved(result, "Recovery completed");
+        }));
+      }
+      listing.append(node);
+    }
+  }
+  async function historyRefresh() {
+    const response = await api("/api/backups");
+    backups.splice(0, backups.length, ...response.backups);
+    list();
+  }
+  filter.addEventListener("change", list);
+  list();
 }
 
 function checkbox(label, disabled = false) {
