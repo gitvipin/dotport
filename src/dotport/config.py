@@ -22,6 +22,7 @@ class ConfigError(ValueError):
 
 
 _STATE = ".dotport-backups"
+APP_STATE = ".dotport"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _UNSET = object()
 
@@ -55,7 +56,7 @@ def _parts(target: str) -> tuple[str, ...]:
     path = PurePosixPath(target)
     if (
         not path.parts or path.is_absolute() or ".." in path.parts
-        or _STATE in path.parts or "\0" in target
+        or {_STATE, APP_STATE}.intersection(path.parts) or "\0" in target
     ):
         raise ConfigError("Expected a relative configuration path within the root")
     return path.parts
@@ -141,8 +142,8 @@ class ConfigStore:
             os.close(fd)
 
     @contextmanager
-    def _state(self, *, create=True):
-        with self._target((_STATE,)) as (root, name):
+    def _state(self, *, create=True, directory=_STATE):
+        with self._target((directory,)) as (root, name):
             if create:
                 try:
                     os.mkdir(name, 0o700, dir_fd=root)
@@ -153,7 +154,7 @@ class ConfigStore:
             try:
                 info = os.fstat(state)
                 if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                    raise ConfigError("Backup directory must be owned by you with mode 0700")
+                    raise ConfigError("State directory must be owned by you with mode 0700")
                 fcntl.flock(state, fcntl.LOCK_EX)
                 yield state
             finally:
@@ -184,7 +185,7 @@ class ConfigStore:
                 path = path.parent
                 continue
             path = path / part
-            if part == _STATE:
+            if part in (_STATE, APP_STATE):
                 return _Location(path, "unsupported")
             try:
                 info = path.lstat()

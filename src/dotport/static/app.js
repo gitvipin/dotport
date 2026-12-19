@@ -492,7 +492,7 @@ async function render() {
 }
 
 function discard() {
-  if (drafts.size && !confirm("Discard unsaved edits?")) return false;
+  if (drafts.size && status.settings.confirm_discard && !confirm("Discard unsaved edits?")) return false;
   drafts.clear();
   return true;
 }

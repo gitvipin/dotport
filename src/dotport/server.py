@@ -11,6 +11,7 @@ import webbrowser
 from .config import ConfigError
 from .version import __version__
 from . import archive, workflows as flow
+from . import preferences
 
 _ASSETS = {
     "/": ("index.html", "text/html"),
@@ -64,7 +65,9 @@ class _Handler(BaseHTTPRequestHandler):
                 resource, media = _ASSETS[route]
                 self._send(200, files("dotport").joinpath("static", resource).read_bytes(), media)
             elif route == "/api/status":
+                settings, warning = preferences.load(self.server.store)
                 self._json(200, {"root": str(self.server.store.root), "version": __version__,
+                                 "settings": settings, "settings_warning": warning,
                                  "targets": flow.inventory(self.server.store), "csrf": self.server.token})
             elif route == "/api/backups":
                 supported = {item.path for item in flow.CATALOG.values()}
@@ -115,6 +118,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _action(self, route, data):
         store = self.server.store
+        if route == "/api/settings":
+            return {"settings": preferences.save(store, data["settings"])}
         if route == "/api/export/review":
             items = flow.review_export(store, data["ids"], approvals=data.get("approvals"))
             return {"items": items, "review": flow.export_revisions(items)}
