@@ -15,6 +15,7 @@ from . import preferences
 
 _ASSETS = {
     "/": ("index.html", "text/html"),
+    "/help": ("help.html", "text/html"),
     "/style.css": ("style.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
 }

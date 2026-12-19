@@ -32,3 +32,5 @@ In the browser import preview, Select All selects only files to create or replac
 DotPort preferences are separate from developer files. They are saved only on request in private, root-scoped `.dotport/config.json`. Missing or unreadable preferences use safe defaults; backups remain in `.dotport-backups`.
 
 Open **Configurations** to search by name, tool, ID or path and filter by status. Expand a file to view or edit it. **Transfer** contains Export and Import. **Settings** shows the active root and lets you set whether DotPort asks before discarding edits when navigating away.
+
+The browser **Help** section includes an offline quick reference packaged with DotPort.

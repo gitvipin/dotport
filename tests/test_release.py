@@ -243,6 +243,13 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(self.store.read(".aliases"), b"# legacy")
 
+    def test_help_is_available_offline_at_allowlisted_route(self):
+        code, body, headers = self.request("/help")
+        self.assertEqual(code, 200)
+        self.assertEqual(headers.get_content_type(), "text/html")
+        self.assertIn(b"Privacy and security", body)
+        self.assertEqual(self.request("/help/anything")[0], 404)
+
     def test_settings_round_trip_requires_local_session(self):
         data = {"settings": {"confirm_discard": False}}
         self.assertEqual(self.request("/api/settings", data)[0], 403)

@@ -633,7 +633,7 @@ async function render() {
   panel.replaceChildren();
   document.querySelector("#breadcrumb").textContent = page;
   navigation.replaceChildren();
-  for (const name of ["Configurations", "Backups", "Transfer", "Settings"]) {
+  for (const name of ["Configurations", "Backups", "Transfer", "Settings", "Help"]) {
     const tab = button(name, async () => {
       if (name === page || !discard()) return;
       page = name;
@@ -659,6 +659,11 @@ async function render() {
     else importPage();
   } else if (page === "Settings") {
     settingsPage();
+  } else if (page === "Help") {
+    heading("Help", "Read DotPort’s documentation offline.");
+    const guide = element("a", "Open the user guide and CLI reference");
+    guide.href = "/help";
+    panel.append(guide);
   }
 }
 
