@@ -243,6 +243,12 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(self.store.read(".aliases"), b"# legacy")
 
+    def test_settings_round_trip_requires_local_session(self):
+        data = {"settings": {"confirm_discard": False}}
+        self.assertEqual(self.request("/api/settings", data)[0], 403)
+        self.assertEqual(self.request("/api/settings", data, self.headers)[0], 200)
+        self.assertEqual(self.request("/api/status")[1]["settings"], data["settings"])
+
     def test_missing_configuration_opens_empty_and_can_create(self):
         route = "/api/config/vscode"
         status, opened, _ = self.request(route)

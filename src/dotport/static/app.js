@@ -4,7 +4,8 @@ const panel = document.querySelector("#panel");
 const navigation = document.querySelector("#navigation");
 const message = document.querySelector("#message");
 let status;
-let page = "Overview";
+let page = "Configurations";
+let transfer = "Export";
 let generation = 0;
 const drafts = new Set();
 
@@ -191,6 +192,7 @@ async function configuration(item, node, currentGeneration, current, approvedDes
       const listed = status.targets.find(entry => entry.id === item.id);
       listed.status = approvedDestination && current.status === "symlink" ? "approval-required" : current.status;
       listed.destination = current.destination;
+      node.dispatchEvent(new Event("configuration-change"));
       baseline = current.content.replace(/\r\n?/g, "\n");
       if (editor.value === baseline) {
         raw = current.content;
@@ -538,13 +540,100 @@ function importPage() {
   panel.append(drop, preview);
 }
 
+function configurations(current) {
+  heading("Configurations", "Find a file and open it to view, edit or back it up.");
+  const search = element("input");
+  search.type = "search";
+  search.placeholder = "Search configurations";
+  search.setAttribute("aria-label", "Search configurations");
+  const state = element("select");
+  state.setAttribute("aria-label", "Filter by status");
+  for (const [value, label] of [["", "All statuses"], ["present", "Present"], ["symlink", "Linked"],
+    ["missing", "Missing"], ["approval-required", "Needs approval"], ["problem", "Unavailable"]]) {
+    const option = element("option", label);
+    option.value = value;
+    state.append(option);
+  }
+  const filters = element("div", undefined, "bar");
+  filters.append(search, state);
+  const empty = element("p", "No matching configurations.");
+  empty.hidden = true;
+  panel.append(filters, empty);
+  const groups = {
+    "Shell": ["Aliases", "Shell"],
+    "Development tools": ["Git", "Vim", "Screen"],
+    "Editors": ["VS Code"],
+    "AI tools": ["Codex", "Claude"],
+  };
+  const listings = [];
+  for (const [name, categories] of Object.entries(groups)) {
+    const group = element("details", undefined, "card");
+    group.open = true;
+    group.append(element("summary", name));
+    const rows = [];
+    for (const item of status.targets.filter(item => categories.includes(item.category))) {
+      const file = element("details", undefined, "configuration");
+      const summary = element("summary", `${item.category} · ${item.label}`);
+      const badge = element("span", item.status, `badge ${item.status}`);
+      summary.append(badge);
+      file.append(summary);
+      const editor = element("div");
+      file.append(editor);
+      file.addEventListener("toggle", async () => {
+        if (!file.open || editor.hasChildNodes()) return;
+        const loading = element("p", "Loading configuration…");
+        editor.append(loading);
+        await configuration(item, editor, current);
+        loading.remove();
+        editor.addEventListener("configuration-change", () => {
+          badge.textContent = item.status;
+          badge.className = `badge ${item.status}`;
+        });
+      });
+      rows.push({file, item});
+      group.append(file);
+    }
+    listings.push({group, rows});
+    panel.append(group);
+  }
+  function filter() {
+    const query = search.value.trim().toLowerCase();
+    for (const {group, rows} of listings) {
+      for (const {file, item} of rows) {
+        const matchesStatus = !state.value || state.value === item.status ||
+          (state.value === "problem" && ["broken", "circular", "unsupported", "unreadable"].includes(item.status));
+        file.hidden = !matchesStatus || ![item.label, item.category, item.path, item.id]
+          .some(value => value.toLowerCase().includes(query));
+      }
+      group.hidden = rows.every(({file}) => file.hidden);
+    }
+    empty.hidden = listings.some(({group}) => !group.hidden);
+  }
+  search.addEventListener("input", filter);
+  state.addEventListener("change", filter);
+}
+
+function settingsPage() {
+  heading("Settings", `DotPort ${status.version} · Loopback only`);
+  panel.append(element("p", "Configuration root"), element("code", status.root),
+    element("p", "To change roots, restart with --root DIRECTORY before ui."));
+  const choice = checkbox("Confirm before leaving a page with unsaved edits");
+  choice.input.checked = status.settings.confirm_discard;
+  panel.append(choice.row, button("Save preferences", async () => {
+    const result = await api("/api/settings", {settings: {confirm_discard: choice.input.checked}});
+    status.settings = result.settings;
+    status.settings_warning = null;
+    notice("Preferences saved.");
+  }, true));
+  if (status.settings_warning) notice(status.settings_warning, true);
+}
+
 async function render() {
   const current = ++generation;
   panel.replaceChildren();
-  document.querySelector("#breadcrumb").textContent = `Workspace / ${page}`;
-  const categories = [...new Set(status.targets.map(item => item.category))];
+  document.querySelector("#breadcrumb").textContent = page;
   navigation.replaceChildren();
-  for (const name of ["Overview", "Export", "Import", ...categories, "Backups", "Utilities", "Settings"]) {
+  for (const name of ["Configurations", "Backups", "Transfer", "Settings"]) {
     const tab = button(name, async () => {
       if (name === page || !discard()) return;
       page = name;
@@ -553,37 +642,23 @@ async function render() {
     if (name === page) tab.setAttribute("aria-current", "page");
     navigation.append(tab);
   }
-  if (page === "Overview") {
-    heading("Developer environment", "View, edit and back up your local tool preferences.");
-    const grid = element("div", undefined, "grid");
-    for (const category of categories) {
-      const group = status.targets.filter(item => item.category === category);
-      const node = card(category);
-      node.append(element("p", `${group.filter(item => readable(item) || item.status === "approval-required").length} of ${group.length} files found`),
-        button(`Open ${category}`, async () => { page = category; await render(); }));
-      grid.append(node);
-    }
-    panel.append(grid);
+  if (page === "Configurations") {
+    configurations(current);
   } else if (page === "Backups") {
     await history(current);
-  } else if (page === "Export") {
-    exportPage();
-  } else if (page === "Import") {
-    importPage();
-  } else if (page === "Utilities") {
-    heading("Utilities", "Use the CLI for environment diagnostics.");
-    panel.append(element("code", "dotport doctor"));
+  } else if (page === "Transfer") {
+    const controls = element("div", undefined, "bar");
+    controls.setAttribute("aria-label", "Transfer mode");
+    for (const mode of ["Export", "Import"]) {
+      const tab = button(mode, async () => { transfer = mode; await render(); }, mode === transfer);
+      tab.setAttribute("aria-pressed", String(mode === transfer));
+      controls.append(tab);
+    }
+    panel.append(controls);
+    if (transfer === "Export") exportPage();
+    else importPage();
   } else if (page === "Settings") {
-    heading("Workspace settings", `DotPort ${status.version} · Loopback only`);
-    panel.append(element("p", "Configuration root"), element("code", status.root));
-    panel.append(element("p", "To manage a different directory, restart DotPort with --root before ui."));
-  } else {
-    heading(page, "Only the files listed here are managed.");
-    await Promise.all(status.targets.filter(item => item.category === page).map(item => {
-      const node = card(item.label);
-      panel.append(node);
-      return configuration(item, node, current);
-    }));
+    settingsPage();
   }
 }
 

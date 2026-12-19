@@ -67,3 +67,8 @@ tr.inactive { color: var(--muted); background: #171d28; }
 .syntax-string { color: #a9e4c1; }
 .syntax-keyword, .syntax-section { color: #c5baff; }
 .syntax-number, .syntax-variable { color: #f4c592; }
+
+select, input[type="search"] { font: inherit; color: inherit; background: #111722; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; max-width: 100%; }
+.configuration { border-top: 1px solid var(--border); padding-top: 8px; }
+.configuration summary .badge { margin-left: 8px; }
+.configuration > div { margin-top: 10px; }
