@@ -12,6 +12,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from . import archive
 from .config import ConfigError, ConfigStore
+from .diagnostics import configured, logger
 from .version import __version__
 from . import workflows as flow
 
@@ -20,6 +21,8 @@ def _parser():
     parser = argparse.ArgumentParser(prog="dotport", description="Take your settings with you.")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", type=Path, help="existing configuration root (default: home)")
+    parser.add_argument("-v", "--verbose", action="store_true", help="show diagnostic logging on stderr")
+    parser.add_argument("--log-file", action="store_true", help="write private rotating logs under the selected root")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="list supported settings, paths and status")
     commands.add_parser("discover", help="list existing supported settings")
@@ -114,9 +117,24 @@ def _edit(store, key, before, approved):
 def main(argv=None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    command = args.command
     try:
         store = ConfigStore(args.root)
+        with configured(store, args.verbose, args.log_file):
+            logger.debug("Starting command: %s", args.command)
+            result = _run(args, store)
+            if result:
+                logger.warning("Command did not complete successfully: %s", args.command)
+            else:
+                logger.info("Command completed: %s", args.command)
+            return result
+    except (OSError, ValueError) as exc:
+        print(f"dotport: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run(args, store):
+    command = args.command
+    try:
         if command in ("list", "discover", "doctor", "config"):
             if command == "doctor":
                 print(f"DotPort {__version__} | Python {sys.version.split()[0]} | {sys.platform}")
@@ -216,6 +234,7 @@ def main(argv=None) -> int:
                             content = _input(stream)
                     _report(flow.save(store, key, content, before["revision"], approved=approved))
     except (OSError, ValueError) as exc:
+        logger.error("Operation failed: %s (%s)", command, type(exc).__name__)
         print(f"dotport: {exc}", file=sys.stderr)
         return 1
     return 0

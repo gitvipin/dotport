@@ -30,3 +30,5 @@ dotport import environment.zip --select git --apply
 `--review-only` prints export eligibility and detected privacy warnings. To inspect the literal contents locally first, use `view ID`. ZIPs are not encrypted.
 
 A separate CLI preview invocation is informational: `--apply` builds and prints a fresh plan and rechecks it within that invocation. The browser checks its original displayed preview on apply. CLI exit status is 0 on success, 1 on operation errors, blocked selected targets or partial failures, and 2 on invalid arguments. `python -m dotport` is equivalent to `dotport`.
+
+Put `--verbose` before the command to show diagnostics on stderr. Add `--log-file` before the command to save private diagnostics under the selected root's `.dotport/logs/` (one current and one previous log). File logging is off by default. Logs contain operating events, not settings contents or request paths.

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import webbrowser
 
 from .config import ConfigError
+from .diagnostics import logger
 from .version import __version__
 from . import archive, workflows as flow
 from . import preferences
@@ -31,6 +32,9 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, status, data, content_type="application/json"):
+        logger.log(
+            30 if status >= 400 else 10, "Loopback response: %d", status
+        )
         self.send_response(status)
         if content_type == "application/zip":
             self.send_header("Content-Disposition", 'attachment; filename="dotport-environment.zip"')
@@ -181,10 +185,11 @@ class DotPortServer(ThreadingHTTPServer):
 
 def serve(store, port, open_browser=False):
     with DotPortServer(store, port) as server:
+        logger.info("Foreground UI started")
         print(f"DotPort is running at {server.origin} (Ctrl+C to stop)", flush=True)
         if open_browser:
             webbrowser.open(server.origin)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
-            pass
+            logger.info("Foreground UI stopped")
