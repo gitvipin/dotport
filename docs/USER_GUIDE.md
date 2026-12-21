@@ -4,7 +4,7 @@
 
 ## Edit or recover settings
 
-In **Configurations**, open a file and choose **Edit file**, then select **Save**. A missing file opens an empty editor: use **Create file** to create it, even if the contents are empty. Loading a template replaces the whole file. The editor never runs or sources what it displays.
+Choose a category and a file in the UI, edit its text, and select **Save**. A missing file opens an empty editor: use **Create file** to create it, even if the contents are empty. Loading a template replaces the whole file. The editor never runs or sources what it displays.
 
 ### Existing symbolic links
 
@@ -23,14 +23,6 @@ DotPort backs up an existing file before replacing it. **Backups** shows saved f
 
 ## Move preferences between environments
 
-Under **Transfer**, use **Export** to review and download selected settings. Use **Import** on the destination to preview and explicitly apply the files you want. A missing file can be created; a different file is backed up and replaced; an identical file needs no write. A blocked file can be left out while you apply other entries.
+Use **Export** to review and download selected settings. Use **Import** on the destination to preview and explicitly apply the files you want. A missing file can be created; a different file is backed up and replaced; an identical file needs no write. A blocked file can be left out while you apply other entries.
 
 See the [migration guide](MIGRATION.md) for the ZIP and legacy JSON workflows and [backup and recovery](RECOVERY.md) for undoing changes.
-
-In the browser import preview, Select All selects only files to create or replace. Matching files need no action; blocked rows explain what prevents import.
-
-DotPort preferences are separate from developer files. They are saved only on request in private, root-scoped `.dotport/config.json`. Missing or unreadable preferences use safe defaults; backups remain in `.dotport-backups`.
-
-Open **Configurations** to search by name, tool, ID or path and filter by status. Expand a file to view or edit it. **Transfer** contains Export and Import. **Settings** shows the active root and lets you set whether DotPort asks before discarding edits when navigating away.
-
-The browser **Help** section includes an offline quick reference packaged with DotPort.

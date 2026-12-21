@@ -16,5 +16,3 @@ Paths are relative to the selected root (usually your home). Files can be missin
 DotPort lists candidates independently rather than guessing which tool rules win. Default stable user paths are supported; project scopes, VS Code profiles/Insiders, and custom app environment directories such as `XDG_CONFIG_HOME`, `CODEX_HOME` or `CLAUDE_CONFIG_DIR` are not resolved. macOS normally starts zsh, so a Bash template only applies in Bash.
 
 Templates replace the selected file, not merge keys. Prefer `edit` to keep unrelated settings and personal overrides. Keep identities, access tokens, API keys, private host names and local paths out of portable profiles. Dedicated auth, session, history, hook, rule and conversation files are outside the catalog. Allowed settings files can still reference plugins, includes, commands or hooks that another tool runs later; review before starting that tool. DotPort never evaluates the content.
-
-The browser highlights shell, JSON/JSONC, TOML, Git and Vim syntax for reading. Use **Edit file** for the complete plain-text editor. Large files use plain text in both modes to keep the interface responsive.

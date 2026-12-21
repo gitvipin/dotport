@@ -13,9 +13,7 @@ pip install dotport
 dotport ui
 ```
 
-Open the exact loopback URL printed by `dotport ui`. The browser includes an offline **Help** section.
-
-For an explicitly detached local UI, use `dotport service start`, then `dotport service status` or `dotport service stop` with the same configuration root.
+Open the exact loopback URL printed by `dotport ui`.
 
 To upgrade, run this in the same environment where DotPort is installed:
 
@@ -27,9 +25,9 @@ To install from source instead, run `python -m pip install .` from the DotPort c
 
 ## Move to a new machine
 
-1. **Old machine:** Open **Transfer → Export**, select your files or categories, and approve any external symlink destinations you recognize. Use **Review selected files** to examine the complete text, then **Download ZIP**.
+1. **Old machine:** Open **Export**, select your files or categories, and approve any external symlink destinations you recognize. Use **Review selected files** to examine the complete text, then **Download ZIP**.
 2. **Transfer:** Copy the ZIP to the new machine using a method you trust. The ZIP is **not encrypted**. DotPort blocks common credential patterns, but detection is best-effort. Embedded usernames, hosts, and paths are not removed or rewritten.
-3. **New machine:** Install DotPort and run `dotport ui`. Open **Transfer → Import**, select or drop the ZIP, and choose **Preview import**.
+3. **New machine:** Install DotPort and run `dotport ui`. Open **Import**, select or drop the ZIP, and choose **Preview import**.
 4. Select the changes to apply and confirm. DotPort backs up existing files before replacing them and reports the outcome for each selected item. Existing destination symlinks are preserved; source symlinks are not recreated.
 5. Review any machine-specific paths before launching the tools that use the imported settings.
 

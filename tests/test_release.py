@@ -221,41 +221,6 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request("/api/import/apply", {"bundle": bundle, **preview}, self.headers)[0], 200)
         self.assertEqual(self.store.read(".aliases"), b"# first\n")
 
-    def test_backup_inventory_keeps_legacy_unlisted_and_damaged_records(self):
-        (self.root / ".aliases").write_text("# legacy")
-        legacy = self.store.backup(".aliases")
-        (self.root / "unlisted").write_text("# fixture")
-        unlisted = self.store.backup("unlisted")
-        invalid = "f" * 32
-        (self.root / ".dotport-backups" / f"{invalid}.json").write_text("broken")
-        _, payload, _ = self.request("/api/backups")
-        records = payload["backups"]
-        self.assertEqual([row["time"] for row in records],
-                         sorted((row["time"] for row in records), reverse=True))
-        by_id = {row["id"]: row for row in records}
-        self.assertEqual(by_id[legacy]["configuration"], "alias")
-        self.assertTrue(by_id[legacy]["restorable"])
-        self.assertEqual(by_id[unlisted]["target"], "unlisted")
-        self.assertFalse(by_id[unlisted]["restorable"])
-        self.assertEqual(by_id[invalid]["kind"], "invalid")
-        (self.root / ".aliases").unlink()
-        code, _, _ = self.request("/api/restore", {"id": "alias", "backup": legacy}, self.headers)
-        self.assertEqual(code, 200)
-        self.assertEqual(self.store.read(".aliases"), b"# legacy")
-
-    def test_help_is_available_offline_at_allowlisted_route(self):
-        code, body, headers = self.request("/help")
-        self.assertEqual(code, 200)
-        self.assertEqual(headers.get_content_type(), "text/html")
-        self.assertIn(b"Privacy and security", body)
-        self.assertEqual(self.request("/help/anything")[0], 404)
-
-    def test_settings_round_trip_requires_local_session(self):
-        data = {"settings": {"confirm_discard": False}}
-        self.assertEqual(self.request("/api/settings", data)[0], 403)
-        self.assertEqual(self.request("/api/settings", data, self.headers)[0], 200)
-        self.assertEqual(self.request("/api/status")[1]["settings"], data["settings"])
-
     def test_missing_configuration_opens_empty_and_can_create(self):
         route = "/api/config/vscode"
         status, opened, _ = self.request(route)

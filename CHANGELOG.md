@@ -1,14 +1,5 @@
 # Changelog
 
-## 0.3.0
-
-- Reorganize the browser UI around searchable configurations, backups, transfer, settings and offline Help.
-- Make import selection actionable only, explain blocked and unchanged files, and report when everything already matches.
-- Add syntax-highlighted views and keep a plain-text editor for full-file editing.
-- Show and filter local backup records, including damaged or uncatalogued entries, without moving existing backups.
-- Save application preferences separately in private root-scoped metadata, and offer opt-in rotating diagnostic logs.
-- Add explicit background UI start, status and stop commands without changing foreground startup.
-
 ## 0.2.0
 
 - Export selected settings as a portable ZIP with a single checksummed manifest. Legacy JSON directory transfers still work.

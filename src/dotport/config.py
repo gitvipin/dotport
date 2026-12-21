@@ -22,7 +22,6 @@ class ConfigError(ValueError):
 
 
 _STATE = ".dotport-backups"
-APP_STATE = ".dotport"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _UNSET = object()
 
@@ -56,7 +55,7 @@ def _parts(target: str) -> tuple[str, ...]:
     path = PurePosixPath(target)
     if (
         not path.parts or path.is_absolute() or ".." in path.parts
-        or {_STATE, APP_STATE}.intersection(path.parts) or "\0" in target
+        or _STATE in path.parts or "\0" in target
     ):
         raise ConfigError("Expected a relative configuration path within the root")
     return path.parts
@@ -142,8 +141,8 @@ class ConfigStore:
             os.close(fd)
 
     @contextmanager
-    def _state(self, *, create=True, directory=_STATE):
-        with self._target((directory,)) as (root, name):
+    def _state(self, *, create=True):
+        with self._target((_STATE,)) as (root, name):
             if create:
                 try:
                     os.mkdir(name, 0o700, dir_fd=root)
@@ -154,7 +153,7 @@ class ConfigStore:
             try:
                 info = os.fstat(state)
                 if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                    raise ConfigError("State directory must be owned by you with mode 0700")
+                    raise ConfigError("Backup directory must be owned by you with mode 0700")
                 fcntl.flock(state, fcntl.LOCK_EX)
                 yield state
             finally:
@@ -185,7 +184,7 @@ class ConfigStore:
                 path = path.parent
                 continue
             path = path / part
-            if part in (_STATE, APP_STATE):
+            if part == _STATE:
                 return _Location(path, "unsupported")
             try:
                 info = path.lstat()
@@ -359,7 +358,7 @@ class ConfigStore:
             if type(mode) is not int or not 0 <= mode <= 0o777 or revision(data) != record["sha256"]:
                 raise ValueError
             return record, data
-        except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        except (ValueError, KeyError, TypeError) as exc:
             raise ConfigError("Invalid or damaged backup") from exc
 
     def backups(self) -> list[dict]:
@@ -371,37 +370,18 @@ class ConfigStore:
                     if not re.fullmatch(r"[a-f0-9]{32}\.json", name):
                         continue
                     backup_id = name[:-5]
-                    try:
-                        info = os.stat(name, dir_fd=state, follow_symlinks=False)
-                    except FileNotFoundError:
-                        continue
+                    info = os.stat(name, dir_fd=state, follow_symlinks=False)
                     try:
                         record, data = self._load_backup(state, backup_id)
                     except (ConfigError, OSError):
                         records.append({"id": backup_id, "target": None, "kind": "invalid", "time": info.st_mtime})
                     else:
-                        kind = "created" if data is None else "linked" if record["version"] == 3 else "file"
                         records.append({"id": backup_id, "target": record["target"],
-                                        "kind": kind, "time": info.st_mtime,
-                                        "destination": record.get("destination"),
-                                        "restorable": self._backup_restorable(record, kind)})
+                                        "kind": "created" if data is None else "file", "time": info.st_mtime,
+                                        "destination": record.get("destination")})
         except FileNotFoundError:
             pass
         return sorted(records, key=lambda item: item["time"], reverse=True)
-
-    def _backup_restorable(self, record, kind):
-        try:
-            parts = _parts(record["target"])
-            location = self._access(parts, record.get("destination"), restore_link=kind == "linked")
-            if location.binding != record.get("binding"):
-                return False
-            if kind == "created" and location.status != "missing":
-                with self._open_location(location) as (directory, name):
-                    current = _read(directory, name)
-                    return current is None or revision(current.data) == record["created_sha256"]
-            return True
-        except (ConfigError, OSError):
-            return False
 
     def backup(self, target: str, *, approved=None, expected=_UNSET) -> str:
         """Save the selected file privately and return its unique backup ID."""

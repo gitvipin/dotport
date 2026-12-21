@@ -12,7 +12,6 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from . import archive
 from .config import ConfigError, ConfigStore
-from .diagnostics import configured, logger
 from .version import __version__
 from . import workflows as flow
 
@@ -21,8 +20,6 @@ def _parser():
     parser = argparse.ArgumentParser(prog="dotport", description="Your environment. Everywhere.")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", type=Path, help="existing configuration root (default: home)")
-    parser.add_argument("-v", "--verbose", action="store_true", help="show diagnostic logging on stderr")
-    parser.add_argument("--log-file", action="store_true", help="write private rotating logs under the selected root")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="list supported settings, paths and status")
     commands.add_parser("discover", help="list existing supported settings")
@@ -64,12 +61,6 @@ def _parser():
     ui = commands.add_parser("ui", help="start the loopback web interface")
     ui.add_argument("--port", type=int, default=8765, help="local port (0 chooses a free port)")
     ui.add_argument("--open", action="store_true", help="open the browser after starting")
-    service = commands.add_parser("service", help="manage an optional background loopback UI")
-    lifecycle = service.add_subparsers(dest="action", required=True)
-    start = lifecycle.add_parser("start", help="start a detached UI for this root")
-    start.add_argument("--port", type=int, default=8765, help="local port (0 chooses a free port)")
-    lifecycle.add_parser("status", help="check this root's service")
-    lifecycle.add_parser("stop", help="gracefully stop this root's service")
     return parser
 
 
@@ -123,24 +114,9 @@ def _edit(store, key, before, approved):
 def main(argv=None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    try:
-        store = ConfigStore(args.root)
-        with configured(store, args.verbose, args.log_file):
-            logger.debug("Starting command: %s", args.command)
-            result = _run(args, store)
-            if result:
-                logger.warning("Command did not complete successfully: %s", args.command)
-            else:
-                logger.info("Command completed: %s", args.command)
-            return result
-    except (OSError, ValueError) as exc:
-        print(f"dotport: {exc}", file=sys.stderr)
-        return 1
-
-
-def _run(args, store):
     command = args.command
     try:
+        store = ConfigStore(args.root)
         if command in ("list", "discover", "doctor", "config"):
             if command == "doctor":
                 print(f"DotPort {__version__} | Python {sys.version.split()[0]} | {sys.platform}")
@@ -204,9 +180,6 @@ def _run(args, store):
                 return 1
             else:
                 print("Preview only. Add --apply to write.")
-        elif command == "service":
-            from .service import manage
-            manage(store, args.action, getattr(args, "port", 8765), args.verbose, args.log_file)
         elif command == "ui":
             if not 0 <= args.port <= 65535:
                 raise ConfigError("Port must be between 0 and 65535")
@@ -243,7 +216,6 @@ def _run(args, store):
                             content = _input(stream)
                     _report(flow.save(store, key, content, before["revision"], approved=approved))
     except (OSError, ValueError) as exc:
-        logger.error("Operation failed: %s (%s)", command, type(exc).__name__)
         print(f"dotport: {exc}", file=sys.stderr)
         return 1
     return 0

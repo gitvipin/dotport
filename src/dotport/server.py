@@ -9,14 +9,11 @@ from urllib.parse import urlsplit
 import webbrowser
 
 from .config import ConfigError
-from .diagnostics import logger
 from .version import __version__
 from . import archive, workflows as flow
-from . import preferences
 
 _ASSETS = {
     "/": ("index.html", "text/html"),
-    "/help": ("help.html", "text/html"),
     "/style.css": ("style.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
 }
@@ -32,9 +29,6 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, status, data, content_type="application/json"):
-        logger.log(
-            30 if status >= 400 else 10, "Loopback response: %d", status
-        )
         self.send_response(status)
         if content_type == "application/zip":
             self.send_header("Content-Disposition", 'attachment; filename="dotport-environment.zip"')
@@ -70,17 +64,12 @@ class _Handler(BaseHTTPRequestHandler):
                 resource, media = _ASSETS[route]
                 self._send(200, files("dotport").joinpath("static", resource).read_bytes(), media)
             elif route == "/api/status":
-                settings, warning = preferences.load(self.server.store)
                 self._json(200, {"root": str(self.server.store.root), "version": __version__,
-                                 "settings": settings, "settings_warning": warning,
                                  "targets": flow.inventory(self.server.store), "csrf": self.server.token})
             elif route == "/api/backups":
-                catalog = {item.path: (key, item.label) for key, item in flow.CATALOG.items()}
-                backups = self.server.store.backups()
-                for record in backups:
-                    key, label = catalog.get(record["target"], (None, None))
-                    record.update(configuration=key, label=label)
-                    record["restorable"] = bool(key and record.get("restorable"))
+                supported = {item.path for item in flow.CATALOG.values()}
+                backups = [item for item in self.server.store.backups()
+                           if item["target"] is None or item["target"] in supported]
                 self._json(200, {"backups": backups})
             elif route.startswith("/api/config/"):
                 self._json(200, flow.inspect(self.server.store, route.removeprefix("/api/config/")))
@@ -126,8 +115,6 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _action(self, route, data):
         store = self.server.store
-        if route == "/api/settings":
-            return {"settings": preferences.save(store, data["settings"])}
         if route == "/api/export/review":
             items = flow.review_export(store, data["ids"], approvals=data.get("approvals"))
             return {"items": items, "review": flow.export_revisions(items)}
@@ -185,11 +172,10 @@ class DotPortServer(ThreadingHTTPServer):
 
 def serve(store, port, open_browser=False):
     with DotPortServer(store, port) as server:
-        logger.info("Foreground UI started")
         print(f"DotPort is running at {server.origin} (Ctrl+C to stop)", flush=True)
         if open_browser:
             webbrowser.open(server.origin)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
-            logger.info("Foreground UI stopped")
+            pass
