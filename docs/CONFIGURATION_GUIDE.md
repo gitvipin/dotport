@@ -103,7 +103,7 @@ bits. macOS and unsupported environments use console diagnostics only.
 
 ## Supported developer configurations
 
-Paths are relative to the selected root (usually your home). Files can be missing and developer tools do not need to be installed. DotPort manages whole UTF-8 text files without parsing or reformatting tool syntax.
+Paths are relative to the selected root (usually your home). Files can be missing and developer tools do not need to be installed. The table lists the default registrations; use `dotport files list` for the effective registry, including disabled entries. DotPort manages whole UTF-8 text files without parsing or reformatting tool syntax.
 
 In **Configurations**, expand a category and open a file under its tool. Files found
 on disk appear first within a tool. Unsupported paths remain visible with
@@ -135,8 +135,7 @@ Templates replace the selected file, not merge keys. Prefer `edit` to keep unrel
 
 The discovery interface recognizes the existing managed paths above and the
 additional user-level locations below. These additional candidates are
-**not registered** and do not appear in the CLI or UI configuration lists,
-backups, or transfers. Paths are relative to the selected root. The probe
+**not registered by default**. They can appear as unmanaged in `dotport discover`, but are not available for editing, backup or transfer until explicitly registered. Paths are relative to the selected root. The probe
 does not execute startup files, interpret includes, inspect project settings,
 or follow custom configuration-home environment variables.
 
@@ -156,3 +155,51 @@ Standalone desktop preference locations for Cursor, Kiro, IBM Bob, and
 Copilot were not added. The listed files are scoped to the documented hook
 or command-line configuration; they do not represent every setting for
 those tools or resolve which startup file takes precedence.
+
+
+## Managing registrations
+
+Use `dotport discover` to find existing known files. For example:
+
+```sh
+dotport files manage zsh
+dotport files add my-profile .init.py --name "My Python Profile" --category Custom --syntax python
+dotport files update my-profile --syntax text
+dotport files remove my-profile
+dotport files enable my-profile
+```
+
+`files manage` needs an existing supported candidate. `files add` also
+accepts a missing root-relative file path, but does not create that file.
+Removing a registration disables it without touching the file or existing
+backups; the ID and normalized path remain reserved. Re-enable the entry to
+restore from its backups. New registrations cannot follow links outside the
+root. DotPort state and known credential, history and session stores cannot
+be registered. SSH client configuration can be registered for local use;
+the existing SSH transfer restriction still applies.
+
+Registrations are saved in the same root's `.dotport/config.ini`:
+
+```ini
+[files.my-profile]
+path = .init.py
+name = My Python Profile
+category = Custom
+syntax = python
+enabled = true
+
+[files.git]
+name = My Git settings
+enabled = false
+```
+
+Use lowercase IDs with letters, digits, hyphens and underscores, beginning
+with a letter or digit. Registration fields do not inherit from `[DEFAULT]`.
+For original built-in IDs, the path is fixed and omitted metadata retains
+its defaults. Use stable IDs for custom files; the CLI only updates metadata,
+not the path. Syntax hints `shell`, `ini`, `json`, `jsonc` and `toml` use the
+existing editor modes, subject to the application preferences. Other hints,
+including `text`, use plain text. Registration changes preserve unrelated
+INI sections, keys and values; explicit CLI updates may reformat the INI
+and omit comments. Invalid registration data is rejected rather than
+silently enabling or replacing entries.

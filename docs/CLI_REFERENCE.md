@@ -17,7 +17,12 @@ dotport --log-level DEBUG discover 2> dotport-diagnostics.log
 
 | Command | What it does |
 | --- | --- |
-| `list` / `discover` | List all supported IDs and status, or omit missing paths while still reporting unusable links. |
+| `list` / `discover` | List managed IDs and status. Discover omits missing managed paths and includes eligible existing unmanaged candidates. |
+| `files list` | List registrations, including disabled entries. |
+| `files add ID PATH` | Register an explicit root-relative file path without creating the file. |
+| `files manage ID` | Register an existing known discovery candidate. |
+| `files update ID` | Change registration metadata. |
+| `files remove ID` / `files enable ID` | Disable or re-enable management; neither deletes files or backups. |
 | `config ID` | Show the configured path, link destination when applicable, and status for one ID. |
 | `view ID` | Write current UTF-8 contents to stdout without changing them. |
 | `edit ID` | Edit a private temporary copy using `VISUAL`, then `EDITOR`, then `vi`; save only after a successful editor exit. Use a waiting command for GUI editors, e.g. `VISUAL='code --wait'`. |
@@ -30,7 +35,10 @@ dotport --log-level DEBUG discover 2> dotport-diagnostics.log
 | `doctor` | Print version, interpreter/platform, root, editor availability and configuration statuses. |
 | `ui [--port PORT] [--open]` | Run the browser UI at a 127.0.0.1 address; Ctrl+C stops it. |
 
-For valid IDs and their paths, see the [configuration guide](CONFIGURATION_GUIDE.md). A status of `unsupported` means the path cannot be managed, for example because its destination is not a regular file. `broken` and `circular` identify unusable links. For `approval-required`, review the resolved location and use `--approve-destination ABSOLUTE_PATH` with the individual `view`, `edit`, `save`, `load`, `backup`, or `restore` command if you approve it. File and plan errors produce a nonzero exit code. Review contents before displaying sensitive settings in recorded terminals or pipelines.
+The registration commands `add`, `manage` and `update` accept
+`--name`, `--category` and `--syntax`. For paths, an INI example, and a
+registration walkthrough, see the [configuration guide](CONFIGURATION_GUIDE.md#managing-registrations).
+ A status of `unsupported` means the path cannot be managed, for example because its destination is not a regular file. `broken` and `circular` identify unusable links. For `approval-required`, review the resolved location and use `--approve-destination ABSOLUTE_PATH` with the individual `view`, `edit`, `save`, `load`, `backup`, or `restore` command if you approve it. File and plan errors produce a nonzero exit code. Review contents before displaying sensitive settings in recorded terminals or pipelines.
 
 Transfer commands take repeatable `--approve-destination ID=ABSOLUTE_PATH` flags (quote values containing spaces). Approval is exact and per run. For example:
 

@@ -10,12 +10,10 @@ from pali import getLogger
 
 from . import archive
 from .app_logging import log_failure
-from .catalog import targets
 from .config import ConfigError, ConfigStore, revision
 
 _LOG = getLogger(__name__)
 
-CATALOG = targets()
 READABLE = ("present", "symlink")
 MAX_TEXT = 256 * 1024
 MAX_BUNDLE = archive.MAX_BUNDLE
@@ -26,25 +24,29 @@ _SECRET = re.compile(
 )
 
 
-def target(key):
-    if not isinstance(key, str) or key not in CATALOG:
+def target(store, key, *, expected_path=None):
+    registry = store.registry.active()
+    if not isinstance(key, str) or key not in registry:
         raise ConfigError("Unknown configuration ID; use the IDs from 'dotport list'")
-    return CATALOG[key]
+    target = registry[key]
+    if expected_path is not None and expected_path != str(store.root / target.path):
+        raise ConfigError("Configuration registration changed; refresh and retry")
+    return target
 
 
 def inventory(store):
     items = [
         {"id": key, "category": item.category, "label": item.label,
          **store.details(item.path),
-         "template": bool(item.template)}
-        for key, item in CATALOG.items()
+         "template": bool(item.template), "tool": item.tool, "syntax": item.syntax}
+        for key, item in store.registry.active().items()
     ]
     _LOG.debug("Inspected %d supported configuration targets", len(items))
     return items
 
 
 def inspect(store, key, *, approved=None, **options):
-    item = target(key)
+    item = target(store, key)
     details, data, version = store.inspect(item.path, limit=MAX_TEXT, approved=approved, **options)
     try:
         content = data.decode("utf-8") if data is not None else ""
@@ -74,12 +76,13 @@ def text_bytes(content):
     return data
 
 
-def save(store, key, content, expected, *, approved=None):
-    return save_result(store, key, content, expected, approved=approved)["backup"]
+def save(store, key, content, expected, *, approved=None, expected_path=None):
+    return save_result(store, key, content, expected, approved=approved,
+                       expected_path=expected_path)["backup"]
 
 
-def save_result(store, key, content, expected, *, approved=None):
-    item = target(key)
+def save_result(store, key, content, expected, *, approved=None, expected_path=None):
+    item = target(store, key, expected_path=expected_path)
     saved = store.write_result(item.path, text_bytes(content), expected=expected,
                                create_parents=True, track_creation=True, approved=approved)
     if saved["backup"] is not None:
@@ -89,8 +92,8 @@ def save_result(store, key, content, expected, *, approved=None):
     return {**saved, "content": content}
 
 
-def template(key):
-    name = target(key).template
+def template(store, key):
+    name = target(store, key).template
     if not name:
         raise ConfigError("No template is available for this configuration")
     return files("dotport").joinpath("templates", name).read_text(encoding="utf-8")
@@ -128,10 +131,10 @@ def approvals_for(approvals, keys):
 
 
 def review_export(store, keys, *, approvals=None, reviewed=None):
-    if not isinstance(keys, list) or not 0 < len(keys) <= len(CATALOG):
+    if not isinstance(keys, list) or not 0 < len(keys) <= len(store.registry.active()):
         raise ConfigError("Select one or more configuration IDs explicitly")
     for key in keys:
-        target(key)
+        target(store, key)
     if len(set(keys)) != len(keys):
         raise ConfigError("Select each configuration only once")
     approvals = approvals_for(approvals, keys)
@@ -171,7 +174,7 @@ def export_bundle(store, keys, *, approvals=None, reviewed=None):
 
 
 def export_revisions(items):
-    return [{key: item[key] for key in ("id", "destination", "revision", "binding")} for item in items]
+    return [{key: item[key] for key in ("id", "path", "destination", "revision", "binding")} for item in items]
 
 
 def reviewed_bindings(reviewed):
@@ -231,7 +234,7 @@ def preview(store, bundle, *, approvals=None, reviewed=None):
     bindings = reviewed_bindings(reviewed)
     plan = []
     for key, entry in configurations.items():
-        path = target(key).path
+        path = target(store, key).path
         if not isinstance(entry, dict):
             raise ConfigError(f"Invalid bundle entry: {key}")
         try:
@@ -282,7 +285,7 @@ def apply(store, bundle, reviewed, *, selected=None, approvals=None):
             backup = None
             if item["action"] != "unchanged":
                 backup = save(store, key, bundle["configurations"][key]["text"], item["revision"],
-                              approved=item["approved_destination"])
+                              approved=item["approved_destination"], expected_path=item["path"])
         except (ConfigError, OSError) as exc:
             log_failure(_LOG, logging.WARNING, "Import save", exc)
             results.append({"id": key, "action": "failed", "backup": getattr(exc, "backup", None),

@@ -17,6 +17,8 @@ from . import archive
 from .app_config import load_app_config
 from .app_logging import LOG_LEVELS, console_logging, log_failure
 from .config import ConfigError, ConfigStore
+from .discovery import discover_candidates
+from .registry import RegistryUnavailable
 from .version import __version__
 from . import workflows as flow
 
@@ -43,7 +45,7 @@ def _parser():
         "restore": "restore a selected backup",
     }.items():
         command = commands.add_parser(name, help=help_text)
-        command.add_argument("id", choices=flow.CATALOG)
+        command.add_argument("id")
         if name != "config":
             command.add_argument("--approve-destination", metavar="ABSOLUTE_PATH",
                                  help="approve this exact external link destination for this command")
@@ -54,19 +56,37 @@ def _parser():
         elif name == "restore":
             command.add_argument("backup_id")
     history = commands.add_parser("backups", help="list backup IDs and original paths")
-    history.add_argument("id", choices=flow.CATALOG, nargs="?")
+    history.add_argument("id", nargs="?")
     export = commands.add_parser("export", help="write a new ZIP archive or legacy bundle directory")
     export.add_argument("output", type=Path, help="new .zip file or bundle directory")
-    export.add_argument("ids", nargs="+", choices=flow.CATALOG)
+    export.add_argument("ids", nargs="+")
     export.add_argument("--review-only", action="store_true", help="check selections without creating an export")
     restore_bundle = commands.add_parser("import", help="preview a bundle; add --apply to write")
     restore_bundle.add_argument("bundle", type=Path, help="ZIP file or legacy bundle directory")
     restore_bundle.add_argument("--apply", action="store_true")
-    restore_bundle.add_argument("--select", metavar="ID", choices=flow.CATALOG, action="append",
+    restore_bundle.add_argument("--select", metavar="ID", action="append",
                                 help="select an ID from the bundle (repeatable; default: all)")
     for transfer in (export, restore_bundle):
         transfer.add_argument("--approve-destination", metavar="ID=ABSOLUTE_PATH", action="append", default=[],
                               help="approve an exact external link destination (repeatable)")
+    registry = commands.add_parser("files", help="manage configuration registrations")
+    files = registry.add_subparsers(dest="files_command", required=True)
+    files.add_parser("list", help="list registrations, including disabled entries")
+    for action, description in {
+        "add": "register an explicit root-relative path",
+        "manage": "register an existing discovery candidate",
+        "update": "update registration metadata",
+        "remove": "disable a registration without deleting the file or backups",
+        "enable": "re-enable a disabled registration",
+    }.items():
+        command = files.add_parser(action, help=description)
+        command.add_argument("id")
+        if action == "add":
+            command.add_argument("path", help="root-relative path; adding does not create a file")
+        if action in ("add", "manage", "update"):
+            command.add_argument("--name")
+            command.add_argument("--category")
+            command.add_argument("--syntax")
     ui = commands.add_parser("ui", help="start the loopback web interface")
     ui.add_argument("--port", type=int, default=8765, help="local port (0 chooses a free port)")
     ui.add_argument("--open", action="store_true", help="open the browser after starting")
@@ -84,11 +104,12 @@ def _report(backup):
     print(f"Saved. Backup: {backup}" if backup else "No change.")
 
 
-def _approvals(values):
+def _approvals(store, values):
+    registry = store.registry.active()
     approvals = {}
     for value in values:
         key, separator, path = value.partition("=")
-        if not separator or key in approvals or key not in flow.CATALOG or not Path(path).is_absolute():
+        if not separator or key in approvals or key not in registry or not Path(path).is_absolute():
             raise ConfigError("Expected a unique --approve-destination ID=ABSOLUTE_PATH")
         approvals[key] = path
     return approvals
@@ -107,7 +128,7 @@ def _edit(store, key, before, approved):
     if not editor:
         raise ConfigError("Set VISUAL or EDITOR to an editor command")
     with TemporaryDirectory(prefix="dotport-edit-") as directory:
-        copy = Path(directory) / Path(flow.target(key).path).name
+        copy = Path(directory) / Path(before["path"]).name
         copy.write_bytes(flow.text_bytes(before["content"]))
         completed = subprocess.run([*editor, str(copy)], check=False)
         if completed.returncode:
@@ -117,7 +138,8 @@ def _edit(store, key, before, approved):
     if content == before["content"]:
         print("No change.")
     else:
-        _report(flow.save(store, key, content, before["revision"], approved=approved))
+        _report(flow.save(store, key, content, before["revision"], approved=approved,
+                          expected_path=before["path"]))
 
 
 def main(argv=None) -> int:
@@ -135,11 +157,38 @@ def main(argv=None) -> int:
             _LOG.info("DotPort stopped: %s", args.command)
 
 
+def _files(store, args):
+    registry = store.registry
+    action = args.files_command
+    if action == "list":
+        for key, entry in registry.registrations().items():
+            target = entry.target
+            state = "managed" if entry.enabled else "disabled"
+            print(f"{key}: {target.path} [{state}] — {target.label} / {target.category} / {target.syntax}")
+        return
+    if action in ("remove", "enable"):
+        entry = registry.set_enabled(args.id, action == "enable")
+    else:
+        metadata = {name: getattr(args, name) for name in ("name", "category", "syntax")}
+        if action == "add":
+            entry = registry.add(args.id, args.path, **metadata)
+        elif action == "manage":
+            entry = registry.manage(args.id, **metadata)
+        else:
+            entry = registry.update(args.id, **metadata)
+    state = "managed" if entry.enabled else "disabled"
+    print(f"{args.id}: {entry.target.path} [{state}]")
+
+
 def _run(args, config):
     command = args.command
     try:
         store = ConfigStore(args.root)
-        if command in ("list", "discover", "doctor", "config"):
+        if command == "files":
+            _files(store, args)
+        elif command in ("list", "discover", "doctor", "config"):
+            if command == "config":
+                flow.target(store, args.id)
             if command == "doctor":
                 print(f"DotPort {__version__} | Python {sys.version.split()[0]} | {sys.platform}")
                 print(f"Root: {store.root} ({'directory' if store.root.is_dir() else 'missing or not a directory'})")
@@ -152,14 +201,23 @@ def _run(args, config):
                 ):
                     destination = f' → {item["destination"]}' if item["destination"] else ""
                     print(f'{item["id"]}: {item["path"]}{destination} [{item["status"]}]')
+            if command == "discover":
+                for item in discover_candidates(store):
+                    if not item.managed and item.status in ("present", "symlink"):
+                        print(f"{item.id}: {store.root / item.target.path} [{item.status}; unmanaged]")
         elif command == "backups":
-            path = flow.target(args.id).path if args.id else None
+            path = None
+            if args.id:
+                registration = store.registry.registrations().get(args.id)
+                if registration is None:
+                    raise ConfigError("Unknown registration ID; use dotport files list")
+                path = registration.target.path
             for record in store.backups():
                 if path is None or path == record["target"]:
                     date = datetime.fromtimestamp(record["time"]).isoformat(timespec="seconds")
                     print(record["id"], date, record["kind"], record["target"] or "-")
         elif command == "export":
-            approvals = _approvals(args.approve_destination)
+            approvals = _approvals(store, args.approve_destination)
             reviewed = flow.review_export(store, args.ids, approvals=approvals)
             for item in reviewed:
                 print(f'{item["id"]}: {item["destination"] or item["path"]}')
@@ -177,7 +235,7 @@ def _run(args, config):
                 _LOG.info("Export written (%d selections)", len(args.ids))
                 print(f"Exported {len(args.ids)} selections.")
         elif command == "import":
-            approvals = _approvals(args.approve_destination)
+            approvals = _approvals(store, args.approve_destination)
             bundle = flow.read_bundle(args.bundle)
             plan = flow.preview(store, bundle, approvals=approvals)
             available = {item["id"] for item in plan}
@@ -211,7 +269,7 @@ def _run(args, config):
         else:
             key = args.id
             approved = args.approve_destination
-            path = flow.target(key).path
+            path = flow.target(store, key).path
             if command == "backup":
                 print(store.backup(path, approved=approved))
             elif command == "restore":
@@ -227,17 +285,26 @@ def _run(args, config):
                 elif command == "edit":
                     _edit(store, key, before, approved)
                 elif command == "load":
-                    content = flow.template(key)
+                    content = flow.template(store, key)
                     if before["status"] in flow.READABLE and before["content"] != content and not args.replace:
                         raise ConfigError("Configuration exists; add --replace to back up and replace it")
-                    _report(flow.save(store, key, content, before["revision"], approved=approved))
+                    _report(flow.save(store, key, content, before["revision"], approved=approved,
+                                      expected_path=before["path"]))
                 elif command == "save":
                     if args.source == "-":
                         content = _input(sys.stdin.buffer)
                     else:
                         with open(args.source, "rb") as stream:
                             content = _input(stream)
-                    _report(flow.save(store, key, content, before["revision"], approved=approved))
+                    _report(flow.save(store, key, content, before["revision"], approved=approved,
+                                      expected_path=before["path"]))
+    except RegistryUnavailable as exc:
+        if command != "discover":
+            print(f"dotport: {exc}", file=sys.stderr)
+            return 1
+        # Keep diagnostic discovery usable when the legacy preferences path
+        # is inaccessible, but do not assume any entries are managed.
+        print(f"dotport: warning: {exc}", file=sys.stderr)
     except (OSError, ValueError) as exc:
         log_failure(_LOG, logging.ERROR, command, exc)
         print(f"dotport: {exc}", file=sys.stderr)

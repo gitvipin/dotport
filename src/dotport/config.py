@@ -82,7 +82,7 @@ def _parts(target: str) -> tuple[str, ...]:
     path = PurePosixPath(target)
     if (
         not path.parts or path.is_absolute() or ".." in path.parts
-        or _STATE in path.parts or "\0" in target
+        or {_STATE, ".dotport"}.intersection(part.lower() for part in path.parts) or "\0" in target
     ):
         raise ConfigError("Expected a relative configuration path within the root")
     return path.parts
@@ -147,7 +147,13 @@ class ConfigStore:
     """Discover and manage literal file content; never source a configuration."""
 
     def __init__(self, root: Path | str | None = None):
-        self.root = (Path.home() if root is None else Path(root)).resolve()
+        self.config_root = (Path.home() if root is None else Path(root)).absolute()
+        self.root = self.config_root.resolve()
+
+    @property
+    def registry(self):
+        from .registry import Registry
+        return Registry(self)
 
     @contextmanager
     def _target(self, parts: tuple[str, ...], *, create=False, absolute=False):
@@ -189,7 +195,7 @@ class ConfigStore:
     def discover(self) -> dict[str, tuple[str, ...]]:
         """Return known candidates that exist and meet the file safety rules."""
         found = {}
-        for key, item in targets().items():
+        for key, item in self.registry.active().items():
             try:
                 if self.status(item.path) in ("present", "symlink", "approval-required"):
                     # Preserve grouping by ID prefix for existing callers.
@@ -199,24 +205,25 @@ class ConfigStore:
                 continue
         return found
 
-    def _locate(self, parts, *, discovery=False):
+    def _locate(self, parts, *, discovery=False, managed_inside=False):
         configured = self.root.joinpath(*parts)
         path = self.root
         pending = deque(parts)
         links = []
-        allow_links = discovery or any(item.path == "/".join(parts) for item in targets().values())
+        guarded = discovery or managed_inside
+        builtin = any(item.path == "/".join(parts) for item in targets().values())
         while pending:
             part = pending.popleft()
             if part == "..":
-                if discovery and path == self.root:
+                if guarded and path == self.root:
                     return _Location(configured, "unsupported")
                 path = path.parent
                 continue
             path = path / part
-            if part == _STATE:
+            if part.lower() in (_STATE, ".dotport"):
                 return _Location(path, "unsupported")
             try:
-                if discovery:
+                if guarded:
                     relative = path.relative_to(self.root).parts
                     if not relative:
                         continue  # A dot component at the root.
@@ -237,15 +244,21 @@ class ConfigStore:
                     if pending and not stat.S_ISDIR(info.st_mode):
                         return _Location(path, "unsupported")
                     continue
-                if not allow_links or info.st_uid != os.geteuid():
+                if info.st_uid != os.geteuid():
                     return _Location(path, "unsupported")
+                if not guarded:
+                    registered = any(item.path == "/".join(parts) for item in self.registry.active().values())
+                    if not registered:
+                        return _Location(path, "unsupported")
+                    if not builtin:
+                        return self._locate(parts, managed_inside=True)
                 if len(links) == 40:
                     return _Location(configured, "circular")
-                if not discovery:
+                if not guarded:
                     value = os.readlink(path)
                 links.append((str(path), value, info.st_dev, info.st_ino, info.st_ctime_ns))
                 # Discovery never probes destinations outside the selected root.
-                if discovery and value.startswith("/"):
+                if guarded and value.startswith("/"):
                     link = PurePosixPath(value)
                     if not link.is_relative_to(self.root):
                         return _Location(configured, "unsupported")
@@ -265,7 +278,7 @@ class ConfigStore:
                 binding = self._binding(path, links) if not pending and not discovery else None
                 return _Location(path.joinpath(*pending), "broken", binding)
             except OSError as exc:
-                if discovery and exc.errno in (errno.EACCES, errno.EPERM):
+                if guarded and exc.errno in (errno.EACCES, errno.EPERM):
                     return _Location(configured, "unreadable")
                 if exc.errno in (errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.EINVAL, errno.ENAMETOOLONG):
                     return _Location(path, "unsupported")

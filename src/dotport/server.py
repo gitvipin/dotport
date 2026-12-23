@@ -107,7 +107,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif route == "/api/status":
                 targets = flow.inventory(self.server.store)
                 for item in targets:
-                    item["browser_category"], item["tool"] = _BROWSER_GROUPS[item["category"]]
+                    category, tool = _BROWSER_GROUPS.get(item["category"], (item["category"], None))
+                    item["browser_category"] = category if tool == item["tool"] else item["category"]
+                    item["tool"] = item["tool"] or "Custom"
                 self._json(200, {"root": str(self.server.store.root), "version": __version__,
                                  "targets": targets, "csrf": self.server.token})
             elif route == "/api/settings":
@@ -117,7 +119,7 @@ class _Handler(BaseHTTPRequestHandler):
                                  "max_bytes": config.max_bytes,
                                  "backup_count": config.backup_count})
             elif route == "/api/backups":
-                supported = {item.path for item in flow.CATALOG.values()}
+                supported = {entry.target.path for entry in self.server.store.registry.registrations().values()}
                 backups = [item for item in self.server.store.backups()
                            if item["target"] is None or item["target"] in supported]
                 self._json(200, {"backups": backups})
@@ -200,7 +202,8 @@ class _Handler(BaseHTTPRequestHandler):
         if route not in ("/api/open", "/api/save", "/api/template", "/api/backup", "/api/restore"):
             return None
         key = data["id"]
-        path = flow.target(key).path
+        expected_path = data.get("expected_path")
+        path = flow.target(store, key, expected_path=expected_path).path
         approved = data.get("approved_destination")
         if approved is not None and not isinstance(approved, str):
             raise ConfigError("Expected the exact approved destination")
@@ -211,8 +214,9 @@ class _Handler(BaseHTTPRequestHandler):
             return {"backup": store.backup(path, approved=approved, **options)}
         if route == "/api/restore":
             return {"backup": store.restore(path, data["backup"], approved=approved)}
-        content = flow.template(key) if route == "/api/template" else data["content"]
-        return flow.save_result(store, key, content, data["revision"], approved=approved)
+        content = flow.template(store, key) if route == "/api/template" else data["content"]
+        return flow.save_result(store, key, content, data["revision"], approved=approved,
+                                expected_path=expected_path)
 
 
 class DotPortServer(ThreadingHTTPServer):

@@ -48,7 +48,7 @@ class WorkflowTests(unittest.TestCase):
         self.store = ConfigStore(self.root)
 
     def test_integrations_can_be_created_read_and_discovered(self):
-        for key, item in flow.CATALOG.items():
+        for key, item in targets().items():
             with self.subTest(target=key):
                 self.assertEqual(flow.inspect(self.store, key)["status"], "missing")
                 backup = flow.save(self.store, key, "# fixture\n", None)
@@ -324,7 +324,7 @@ class HTTPTests(unittest.TestCase):
         status, saved, _ = self.request("/api/save", {"id": "vscode", "revision": None, "content": ""},
                                         self.headers)
         self.assertEqual((status, saved["status"]), (200, "present"))
-        self.assertTrue((self.root / flow.target("vscode").path).is_file())
+        self.assertTrue((self.root / flow.target(self.store, "vscode").path).is_file())
 
     def test_http_approval_and_linked_edit(self):
         with TemporaryDirectory() as external:

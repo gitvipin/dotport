@@ -104,15 +104,6 @@ function saved(result, verb) {
 
 const readable = item => ["present", "symlink"].includes(item.status);
 
-const editorLanguages = {
-  Aliases: "shell",
-  Shell: "shell",
-  Git: "ini",
-  "VS Code": "json",
-  Claude: "json",
-  Codex: "toml",
-};
-
 async function configuration(item, node, currentGeneration, updateListing, current, approvedDestination) {
   try {
     current ??= await api(`/api/config/${item.id}`);
@@ -148,7 +139,7 @@ async function configuration(item, node, currentGeneration, updateListing, curre
       return;
     }
     function request(route, extra) {
-      return api(route, {id: item.id, revision: current.revision,
+      return api(route, {id: item.id, revision: current.revision, expected_path: current.path,
         approved_destination: approvedDestination, ...extra});
     }
     if (current.status === "missing") {
@@ -174,10 +165,11 @@ async function configuration(item, node, currentGeneration, updateListing, curre
       if (text === baseline) drafts.delete(item.id);
       else drafts.add(item.id);
     }
+    const syntax = item.syntax === "jsonc" ? "json" : item.syntax;
     const editor = await createEditor(host, {
       text: baseline,
       label: item.label,
-      language: editorLanguages[item.category],
+      language: ["shell", "ini", "json", "toml"].includes(syntax) ? syntax : undefined,
       onChange: trackDraft,
     });
     if (generation !== currentGeneration) {
@@ -360,7 +352,7 @@ async function history(currentGeneration) {
           throw new Error("The link no longer points to the destination in this backup.");
         }
         if (!confirm(`Restore ${item.label}${destination} from this backup?`)) return;
-        const result = await api("/api/restore", {id: item.id, backup: record.id,
+        const result = await api("/api/restore", {id: item.id, backup: record.id, expected_path: item.path,
           approved_destination: record.destination || undefined});
         if (generation !== currentGeneration) return;
         await refresh();

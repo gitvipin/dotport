@@ -1,6 +1,6 @@
 # Architecture
 
-DotPort is a Python 3.10+ package with Pali 2.0.0 as its only runtime dependency. The built-in management registry declares the paths currently available through the CLI and browser. The shared workflows resolve these IDs, handle UTF-8 text and translate manifests into file operations. The lower-level `ConfigStore` also accepts explicit root-relative regular files for Python callers; it is not directly exposed over HTTP.
+DotPort is a Python 3.10+ package with Pali 2.0.0 as its only runtime dependency. The effective management registry combines the original built-in entries with root-scoped user registrations and overrides. The shared workflows resolve these IDs, handle UTF-8 text and translate manifests into file operations. The lower-level `ConfigStore` also accepts explicit root-relative regular files for Python callers; it is not directly exposed over HTTP.
 
 Application preferences are loaded separately from the catalog and
 `ConfigStore`. After argument parsing, the CLI loads a root-scoped INI
@@ -14,9 +14,8 @@ loopback UI.
 ## Discovery and management
 
 The known catalog describes explicit supported paths and supplies names,
-tool categories, and syntax hints. The management registry is a separate
-subset: it contains the original IDs, including those whose files are
-missing. Discovery does not grant permission to manage a path, and neither
+tool categories, and syntax hints. The management registry is separate: it includes the original IDs by
+default, plus explicitly added paths and persisted disables. Discovery does not grant permission to manage a path, and neither
 registration nor a candidate's presence guarantees that it is editable.
 
 The metadata interface, `dotport.discovery.discover_candidates(store)`,
@@ -40,14 +39,27 @@ only within the root, rejects sensitive locations and link targets, and
 records access failures without stopping the inventory. The known
 `.ssh/config` client configuration is eligible, but keys and other SSH files
 are not. An outside link is reported as unsupported in this interface; the
-existing managed-path approval workflow is unchanged. The regular CLI, UI,
-backup, and transfer interfaces do not consume discovery-only IDs.
+existing managed-path approval workflow is unchanged. The CLI and browser use the same enabled entries for file operations;
+unmanaged discovery results do not authorize any file operations. The
+browser reloads effective registrations on requests; no registration form
+or write endpoint is exposed.
+
+The registry uses Pali's in-memory `ConfigManager` to read, validate, and
+write `[files.ID]` sections in the application INI. Mutations hold the
+same directory lock as application configuration initialization through the
+read, validation, and atomic publication. Directory-relative operations
+use no-follow descriptors. Before replacement DotPort rechecks the
+directory identity and the prior file metadata. This coordinates concurrent
+DotPort processes and detects observed external changes; it is not a lock
+on unrelated editors. Disabling a registration preserves its ID, path and
+backup history. Already-started operations may finish; subsequent workflow
+lookups use the new registry.
 
 ## File operations
 
-The configured path is always a catalog entry for CLI/UI operations. A root-relative catalog path can resolve through file or directory links; arbitrary non-catalog paths accepted by the Python API do not gain symlink traversal. Managed-path inspection distinguishes regular files, valid links, missing paths, broken links, circular/excessively deep chains, unsupported objects, and external destinations awaiting approval. Links and final files must be owned by the current user; final files must be regular, singly linked, and without special mode bits. The private backup tree cannot be used as a destination.
+The configured path always comes from the effective registry for CLI/UI operations. The original managed paths retain their approval mechanism for external links. New registrations can resolve through file or directory links only inside their selected root, and cannot resolve into private stores. Arbitrary unregistered paths accepted by the lower-level Python API do not gain symlink traversal. Managed-path inspection distinguishes regular files, valid links, missing paths, broken links, circular/excessively deep chains, unsupported objects, and external destinations awaiting approval. Links and final files must be owned by the current user; final files must be regular, singly linked, and without special mode bits. The private backup tree cannot be used as a destination.
 
-The selected root is trusted. An outside destination requires an explicit exact canonical path for the requested catalog entry; approval is not a directory grant or a durable allowlist. Resolution gathers metadata, but file bytes are not opened until approval matches. The store walks the canonical destination with directory-relative, no-follow opens and rechecks the configured route and opened parent before committing. Linked editor revisions bind the content hash to the link chain and final parent directory, so identical content at a different destination does not satisfy a stale edit. Writes take a root-scoped advisory lock, snapshot the old bytes and mode, and atomically publish the replacement in the destination directory. The lock coordinates DotPort instances sharing a root, not other editors or all filesystem races.
+The selected root is trusted. An outside destination requires an explicit exact canonical path for the requested built-in entry; approval is not a directory grant or a durable allowlist. Resolution gathers metadata, but file bytes are not opened until approval matches. The store walks the canonical destination with directory-relative, no-follow opens and rechecks the configured route and opened parent before committing. Linked editor revisions bind the content hash to the link chain and final parent directory, so identical content at a different destination does not satisfy a stale edit. Writes take a root-scoped advisory lock, snapshot the old bytes and mode, and atomically publish the replacement in the destination directory. The lock coordinates DotPort instances sharing a root, not other editors or all filesystem races.
 
 Snapshots preserve legacy regular-file and creation records. Linked snapshots add a destination and chain binding; restores require the same binding and do not follow a newly redirected link. A matching broken link may restore a deleted final file if its existing parent and chain still match. Older regular-file snapshots cannot be restored through links. Undoing a recorded creation requires matching bytes and never unlinks a configured symlink. Replacement preserves permission bits, not group ownership, ACLs, extended attributes, or timestamps. Multi-file imports are preflighted, not transactional.
 
@@ -55,7 +67,7 @@ Snapshots preserve legacy regular-file and creation records. Linked snapshots ad
 
 The HTTP server binds to IPv4 loopback only. It checks the exact Host on every request, rejects other supplied origins, requires the exact Origin and a per-server CSRF token for POSTs, and accepts external approval only through POST. The browser-supplied approval path is compared against the current resolution; it is never used as the path to open. Missing-file reads return a successful empty editor payload without creating anything. Static HTML/CSS/JS load from the wheel; file text goes through text/value rendering rather than HTML injection. No CORS or remote-access mode is offered. This is not an authentication layer against other programs running on the same machine.
 
-ZIPs carry one `dotport.json` entry. The archive module bounds physical and uncompressed sizes, validates the member and compression type, and reads the entry without extraction. The same manifest parser and transfer workflows are used for CLI ZIPs, legacy directory manifests and browser uploads. Catalog IDs are the only inputs to target resolution. Review revisions (including link bindings), approved paths, and incoming digests are local plan data, not portable metadata. Apply rechecks the plan before writing and uses the same guarded save path as the editor. Each selected file reports its own outcome; an import is not a transaction.
+ZIPs carry one `dotport.json` entry. The archive module bounds physical and uncompressed sizes, validates the member and compression type, and reads the entry without extraction. The same manifest parser and transfer workflows are used for CLI ZIPs, legacy directory manifests and browser uploads. Enabled local registration IDs are the only inputs to target resolution. Bundles cannot add or modify registrations. Review revisions (including link bindings), approved paths, and incoming digests are local plan data, not portable metadata. Apply rechecks the plan before writing and uses the same guarded save path as the editor. Each selected file reports its own outcome; an import is not a transaction.
 
 See the [migration guide](MIGRATION.md) for the format and the [privacy guide](PRIVACY.md) for security boundaries.
 

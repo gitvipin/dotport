@@ -435,6 +435,42 @@ def check_cleanup(browser, root, ini, data):
         print(f"PASS ({engine}): editor resources cleaned up after navigation")
 
 
+def check_registered_file(browser, root):
+    root.mkdir()
+    file = root / "sample.settings"
+    file.write_text('{"fixture": 1}\n')
+    store = ConfigStore(root)
+    store.registry.add("browser-fixture", file.name, name="My settings",
+                       category="Local fixtures", syntax="json")
+    with running_server(root) as url, browser.new_context(
+            permissions=["clipboard-read", "clipboard-write"]) as context:
+        page = context.new_page()
+        errors, external = monitor(page, url)
+        page.goto(url)
+        page.get_by_role("searchbox").fill("My settings")
+        expect(page.get_by_role("heading", name="Local fixtures")).to_be_visible()
+        row = page.locator(".catalog-file:visible")
+        row.locator("summary").click()
+        editor = row.get_by_role("textbox")
+        expect(editor.locator(".tok-number")).to_have_text("1")
+        paste_text(page, editor, '{"fixture": 2}\n')
+        row.get_by_role("button", name="Save", exact=True).click()
+        expect(page.locator("#message")).to_contain_text("Saved. Backup:")
+        assert file.read_bytes() == b'{"fixture": 2}\n'
+        nav = page.get_by_role("navigation", name="Primary")
+        nav.get_by_role("button", name="Backups").click()
+        store.registry.set_enabled("browser-fixture", False)
+        page.get_by_role("button", name="Refresh").click()
+        expect(page.get_by_role("heading", name=file.name, exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Restore", exact=True)).to_have_count(0)
+        nav.get_by_role("button", name="Configurations").click()
+        expect(page.get_by_role("heading", name="Local fixtures")).to_have_count(0)
+        assert file.read_bytes() == b'{"fixture": 2}\n'
+        assert not errors, errors
+        assert not external, external
+    print("PASS: custom registry browser category, syntax, saving and live disabling with retained backup")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", type=Path)
@@ -481,6 +517,7 @@ def main():
             for failure in ("load", "initialize"):
                 check_theme(browser, fixture, ini, legacy, "light", "dark", out, fallback=failure)
             check_cleanup(browser, fixture, ini, legacy)
+            check_registered_file(browser, Path(folder) / "registry")
         finally:
             browser.close()
 

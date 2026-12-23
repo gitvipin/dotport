@@ -83,7 +83,7 @@ class PortabilityTests(unittest.TestCase):
         decoy = self.outside / "decoy"
         bundle["configurations"]["vscode"]["destination"] = str(decoy)
         plan = flow.preview(self.b, bundle)
-        target = self.destination / flow.target("vscode").path
+        target = self.destination / flow.target(self.b, "vscode").path
         self.assertEqual(plan[0]["path"], str(target))
         self.assertEqual(flow.apply(self.b, bundle, plan)[0]["action"], "create")
         self.assertEqual(target.read_bytes(), b"{}\r\n")

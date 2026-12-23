@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .catalog import Target, known_targets, targets
+from .catalog import Target, known_targets
 from .config import ConfigError, ConfigStore, _parts, _private_discovery_path
 
 DiscoveryProvider = Callable[[Path], Iterable[tuple[str, Target]]]
@@ -28,11 +28,19 @@ def discover_candidates(
     built-in catalog wins duplicate IDs and normalized paths, followed by
     provider order. Registration is looked up, never inferred from existence.
     """
-    registry = targets()
-    sources = {"builtin": known_targets().items()}
+    registry = store.registry.registrations()
+    active = {entry.target.path for entry in registry.values() if entry.enabled}
+    known = known_targets()
+    # Keep known suggestions separate, but prefer the configured path for
+    # registered IDs and include explicit custom registrations.
+    sources = {
+        "builtin": ((key, target) for key, target in known.items()
+                    if key not in registry or registry[key].target.path == target.path),
+        "registry": ((key, entry.target) for key, entry in registry.items()),
+    }
     for name, provider in (providers or {}).items():
-        if name == "builtin":
-            raise ValueError("The builtin discovery source name is reserved")
+        if name in sources:
+            raise ValueError("The discovery source name is reserved")
         sources[name] = provider(store.root)
 
     results = []
@@ -53,6 +61,6 @@ def discover_candidates(
                 status = store._locate(parts, discovery=True).status
             except OSError:
                 status = "unreadable"
-            managed = key in registry and registry[key].path == path
+            managed = path in active
             results.append(Candidate(key, replace(target, path=path), source, status, managed))
     return tuple(results)

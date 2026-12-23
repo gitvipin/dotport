@@ -1,12 +1,13 @@
 """Root-scoped application preferences, separate from managed dotfiles."""
 
 from configparser import Error as ConfigParserError
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import errno
 import fcntl
 import os
 from pathlib import Path
+import re
 import stat
 from uuid import uuid4
 
@@ -49,43 +50,47 @@ class AppConfig:
     syntax_highlighting: bool = DEFAULT_SYNTAX_HIGHLIGHTING == "true"
 
 
-def _load_from_root(manager, root, initialize):
-    # Anchor each lookup to an open directory so a replaced path can't
-    # redirect the read. In particular, don't resolve symlinks in advance.
+@contextmanager
+def _config_directory(root, *, exclusive=False, create=False):
+    # Anchor each lookup so a replaced path cannot redirect the operation.
     with ExitStack() as stack:
         directory = open_root(stack, root)
-
         try:
             config_dir = os.open(".dotport", _DIRECTORY, dir_fd=directory)
         except FileNotFoundError:
-            if not initialize:
-                return
+            if not create:
+                raise
             try:
                 try:
                     os.mkdir(".dotport", mode=0o700, dir_fd=directory)
                 except FileExistsError:
-                    pass  # Another invocation may have created the directory.
+                    pass
                 config_dir = os.open(".dotport", _DIRECTORY, dir_fd=directory)
             except OSError as exc:
                 raise _InitializationError(exc.errno, exc.strerror) from exc
         stack.callback(os.close, config_dir)
+        fcntl.flock(config_dir, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield config_dir
 
-        # Readers must not mistake an in-progress publication for a hard-linked
-        # user file. The directory lock leaves no separate lock file behind.
-        fcntl.flock(config_dir, fcntl.LOCK_EX if initialize else fcntl.LOCK_SH)
-        try:
-            _read_config(manager, config_dir)
-        except FileNotFoundError:
-            if not initialize:
-                return
+
+def _load_from_root(manager, root, initialize):
+    try:
+        with _config_directory(root, exclusive=initialize, create=initialize) as directory:
             try:
-                _publish_defaults(config_dir)
-            except OSError as exc:
-                raise _InitializationError(exc.errno, exc.strerror) from exc
-            _read_config(manager, config_dir)
+                _read_config(manager, directory)
+            except FileNotFoundError:
+                if initialize:
+                    try:
+                        _publish_defaults(directory)
+                    except OSError as exc:
+                        raise _InitializationError(exc.errno, exc.strerror) from exc
+                    _read_config(manager, directory)
+    except FileNotFoundError:
+        if initialize:
+            raise
 
 
-def _read_config(manager, directory):
+def _read_config(manager, directory, *, registry=False, legacy=False):
     entry = os.stat(_FILENAME, dir_fd=directory, follow_symlinks=False)
     if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
         raise _UnsafeConfig("expected a regular configuration file without links")
@@ -93,19 +98,77 @@ def _read_config(manager, directory):
     def opener(path, flags):
         return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
 
-    with open(_FILENAME, encoding="utf-8", opener=opener) as stream:
+    with open(_FILENAME, encoding="utf-8", errors="surrogateescape" if legacy else "strict",
+              opener=opener) as stream:
         opened = os.fstat(stream.fileno())
         if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                 or not os.path.samestat(entry, opened)):
             raise _UnsafeConfig("configuration file changed while opening")
-        manager.read_file(stream)
+        if legacy:
+            text = stream.read()
+            try:
+                text.encode("utf-8")
+                manager.read_string(text)
+            except (UnicodeError, ConfigParserError):
+                # Legacy preference errors previously never disabled file
+                # workflows. Keep that behavior only without registry data.
+                if re.search(r"^\s*\[files\.", text, re.MULTILINE):
+                    raise _UnsafeConfig("invalid INI containing file registrations") from None
+        else:
+            manager.read_file(stream)
+        if registry and (not legacy or any(section.startswith("files.") for section in manager.sections())):
+            directory_mode = os.fstat(directory).st_mode
+            _require_config_owner(directory)
+            if (opened.st_uid != os.geteuid() or opened.st_mode & 0o7000
+                    or (directory_mode & 0o077 and opened.st_mode & 0o022)):
+                raise _UnsafeConfig("file registry is not protected from other users")
+        if _config_signature(opened) != _config_signature(os.fstat(stream.fileno())):
+            raise _UnsafeConfig("configuration changed while reading; retry")
+        return opened
 
 
-def _publish_defaults(directory):
+def _config_signature(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def read_registry_ini(root):
+    manager = ConfigManager(required=False, param_vals={})
+    try:
+        with _config_directory(root) as directory:
+            _read_config(manager, directory, registry=True, legacy=True)
+    except FileNotFoundError:
+        pass
+    return manager
+
+
+@contextmanager
+def edit_registry_ini(root):
+    """Read, update and publish the INI under the same lock as initialization."""
+    with _config_directory(root, exclusive=True, create=True) as directory:
+        _require_config_owner(directory)
+        manager = ConfigManager(required=False, param_vals={})
+        try:
+            current = _read_config(manager, directory, registry=True)
+        except FileNotFoundError:
+            current = None
+            manager = _default_ini()
+        yield manager
+        with ExitStack() as stack:
+            parent = open_root(stack, root)
+            present = os.stat(".dotport", dir_fd=parent, follow_symlinks=False)
+            if not os.path.samestat(present, os.fstat(directory)):
+                raise _UnsafeConfig("application directory changed before publication; retry")
+        _require_config_owner(directory)
+        _publish_ini(directory, manager, expected=current)
+
+
+def _require_config_owner(directory):
     info = os.fstat(directory)
     if info.st_uid != os.geteuid() or info.st_mode & 0o022:
         raise _UnsafeConfig("cannot initialize in a directory not owned by this user or writable by others")
 
+
+def _default_ini():
     defaults = ConfigManager(required=False, param_vals={})
     defaults["logging"] = {
         "level": DEFAULT_LOG_LEVEL,
@@ -119,18 +182,40 @@ def _publish_defaults(directory):
         "theme": DEFAULT_EDITOR_THEME,
         "syntax_highlighting": DEFAULT_SYNTAX_HIGHLIGHTING,
     }
+    defaults.optionxform = str.lower
+    return defaults
+
+
+def _publish_defaults(directory):
+    _require_config_owner(directory)
+    try:
+        _publish_ini(directory, _default_ini())
+    except FileExistsError:
+        pass  # Never replace a file created by another writer.
+
+
+def _publish_ini(directory, manager, *, expected=None):
     staging = f".config-{uuid4().hex}.tmp"
     fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            defaults.write(stream)
-        try:
+            manager.write(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if expected is None:
             os.link(staging, _FILENAME, src_dir_fd=directory, dst_dir_fd=directory,
                     follow_symlinks=False)
-        except FileExistsError:
-            pass  # Never replace a file created by another writer.
+        else:
+            current = os.stat(_FILENAME, dir_fd=directory, follow_symlinks=False)
+            if _config_signature(expected) != _config_signature(current):
+                raise _UnsafeConfig("configuration changed before publication; retry")
+            os.replace(staging, _FILENAME, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
     finally:
-        os.unlink(staging, dir_fd=directory)
+        try:
+            os.unlink(staging, dir_fd=directory)
+        except FileNotFoundError:
+            pass
 
 
 def load_app_config(root: Path | str | None = None, *, initialize: bool = False) -> AppConfig:
