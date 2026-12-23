@@ -130,3 +130,29 @@ The VS Code user directory is `.config/Code/User/` on Linux and
 DotPort lists candidates independently rather than guessing which tool rules win. Default stable user paths are supported; project scopes, VS Code profiles/Insiders, and custom app environment directories such as `XDG_CONFIG_HOME`, `CODEX_HOME` or `CLAUDE_CONFIG_DIR` are not resolved. macOS normally starts zsh, so a Bash template only applies in Bash.
 
 Templates replace the selected file, not merge keys. Prefer `edit` to keep unrelated settings and personal overrides. Keep identities, access tokens, API keys, private host names and local paths out of portable profiles. Dedicated auth, session, history, hook, rule and conversation files are outside the catalog. Allowed settings files can still reference plugins, includes, commands or hooks that another tool runs later; review before starting that tool. DotPort never evaluates the content.
+
+## Known locations for read-only discovery
+
+The discovery interface recognizes the existing managed paths above and the
+additional user-level locations below. These additional candidates are
+**not registered** and do not appear in the CLI or UI configuration lists,
+backups, or transfers. Paths are relative to the selected root. The probe
+does not execute startup files, interpret includes, inspect project settings,
+or follow custom configuration-home environment variables.
+
+| Tool | Discovery-only IDs and paths | Source |
+| --- | --- | --- |
+| Bash and shell login profiles | `bash-login`: `.bash_login`; `bash-logout`: `.bash_logout`; `profile`: `.profile` | [Bash reference manual](https://www.gnu.org/software/bash/manual/bash.pdf#page=106) |
+| Bash aliases | `bash-aliases`: `.bash_aliases` (a Debian Bash convention, not a Bash startup file on its own) | [Debian Bash skeleton](https://sources.debian.org/src/bash/5.2.37-2/debian/skel.bashrc/) |
+| Zsh | `zsh`: `.zshrc`; `zsh-env`: `.zshenv`; `zsh-profile`: `.zprofile`; `zsh-login`: `.zlogin`; `zsh-logout`: `.zlogout` | [Zsh startup files](https://zsh.sourceforge.io/Doc/Release/Files.html) |
+| Tmux | `tmux`: `.tmux.conf`; `tmux-xdg`: `.config/tmux/tmux.conf` | [Tmux manual](https://github.com/tmux/tmux/blob/master/tmux.1) |
+| Cursor (Linux/macOS) | `cursor-hooks`: `.cursor/hooks.json` (user hooks, not the hook scripts) | [Cursor support](https://forum.cursor.com/t/inconsistent-working-directory-for-plugin-hook-commands/153236/3) |
+| Kiro CLI | `kiro-cli`: `.kiro/settings/cli.json` | [Kiro settings reference](https://kiro.dev/docs/cli/reference/settings/) |
+| IBM Bob Shell | `ibm-bob`: `.bob/settings/settings.json` | [IBM Bob Shell settings](https://bob.ibm.com/docs/shell/configuration/configuring) |
+| GitHub Copilot CLI | `copilot-cli`: `.copilot/settings.json` (not the internal `config.json`) | [GitHub Copilot CLI configuration reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) |
+| OpenSSH | `ssh`: `.ssh/config` (not private keys or other SSH files) | [OpenSSH client configuration manual](https://man.openbsd.org/ssh_config) |
+
+Standalone desktop preference locations for Cursor, Kiro, IBM Bob, and
+Copilot were not added. The listed files are scoped to the documented hook
+or command-line configuration; they do not represent every setting for
+those tools or resolve which startup file takes precedence.

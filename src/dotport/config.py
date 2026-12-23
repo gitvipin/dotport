@@ -29,6 +29,29 @@ _STATE = ".dotport-backups"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _UNSET = object()
 
+_PRIVATE_TRANSFER_COMPONENTS = {
+    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".git-credentials",
+    ".netrc", ".npmrc", ".pypirc", "auth.json", ".credentials.json",
+    "credentials", "credentials.json", "secrets.json", "keyrings",
+    "sessions", "history", "history.jsonl", ".bash_history", ".zsh_history",
+    "workspacestorage", "globalstorage", "hosts.yml", ".claude.json",
+}
+_PRIVATE_DISCOVERY_COMPONENTS = _PRIVATE_TRANSFER_COMPONENTS | {
+    ".dotport", "auth-secrets.json", "session-state", "command-history-state",
+    "byok-config.json", "tokens.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+}
+
+
+def _private_discovery_path(parts):
+    # SSH's client configuration is eligible; other SSH files are not.
+    names = tuple(part.lower() for part in parts)
+    if names in ((".ssh",), (".ssh", "config")):
+        return False
+    if names == (".copilot", "config.json"):
+        return True  # Internal state, not user-editable settings.
+    return (bool(_PRIVATE_DISCOVERY_COMPONENTS.intersection(names))
+            or names[-1].endswith((".pem", ".key", ".p12", ".pfx")))
+
 
 @dataclass(frozen=True)
 class _File:
@@ -176,35 +199,62 @@ class ConfigStore:
                 continue
         return found
 
-    def _locate(self, parts):
+    def _locate(self, parts, *, discovery=False):
         configured = self.root.joinpath(*parts)
         path = self.root
         pending = deque(parts)
         links = []
-        catalog = any(item.path == "/".join(parts) for item in targets().values())
+        allow_links = discovery or any(item.path == "/".join(parts) for item in targets().values())
         while pending:
             part = pending.popleft()
             if part == "..":
+                if discovery and path == self.root:
+                    return _Location(configured, "unsupported")
                 path = path.parent
                 continue
             path = path / part
             if part == _STATE:
                 return _Location(path, "unsupported")
             try:
-                info = path.lstat()
+                if discovery:
+                    relative = path.relative_to(self.root).parts
+                    if not relative:
+                        continue  # A dot component at the root.
+                    if _private_discovery_path(relative) or (
+                        len(relative) == 1 and relative[0].lower() == ".ssh"
+                        and tuple(pending) != ("config",)
+                    ):
+                        return _Location(configured, "unsupported")
+                    # Anchor metadata lookups too: a replaced directory must
+                    # not redirect discovery through a new symlink.
+                    with self._target(relative) as (directory, name):
+                        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                        if stat.S_ISLNK(info.st_mode) and info.st_uid == os.geteuid():
+                            value = os.readlink(name, dir_fd=directory)
+                else:
+                    info = path.lstat()
                 if not stat.S_ISLNK(info.st_mode):
                     if pending and not stat.S_ISDIR(info.st_mode):
                         return _Location(path, "unsupported")
                     continue
-                if not catalog or info.st_uid != os.geteuid():
+                if not allow_links or info.st_uid != os.geteuid():
                     return _Location(path, "unsupported")
                 if len(links) == 40:
                     return _Location(configured, "circular")
-                value = os.readlink(path)
+                if not discovery:
+                    value = os.readlink(path)
                 links.append((str(path), value, info.st_dev, info.st_ino, info.st_ctime_ns))
-                path = Path("/") if value.startswith("/") else path.parent
+                # Discovery never probes destinations outside the selected root.
+                if discovery and value.startswith("/"):
+                    link = PurePosixPath(value)
+                    if not link.is_relative_to(self.root):
+                        return _Location(configured, "unsupported")
+                    path = self.root
+                    components = list(link.relative_to(self.root).parts)
+                else:
+                    path = Path("/") if value.startswith("/") else path.parent
+                    components = [name for name in value.split("/") if name]
                 # A trailing slash requires that the preceding component be a directory.
-                components = [name for name in value.split("/") if name]
                 if value.endswith("/"):
                     components.append(".")
                 pending.extendleft(reversed(components))
@@ -212,9 +262,11 @@ class ConfigStore:
                 if not links:
                     return _Location(configured, "missing")
                 # Only a missing final file can be restored through an existing link.
-                binding = self._binding(path, links) if not pending else None
+                binding = self._binding(path, links) if not pending and not discovery else None
                 return _Location(path.joinpath(*pending), "broken", binding)
             except OSError as exc:
+                if discovery and exc.errno in (errno.EACCES, errno.EPERM):
+                    return _Location(configured, "unreadable")
                 if exc.errno in (errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.EINVAL, errno.ENAMETOOLONG):
                     return _Location(path, "unsupported")
                 if exc.errno == errno.ELOOP:
@@ -222,6 +274,10 @@ class ConfigStore:
                 raise
         if not _supported(info):
             return _Location(path, "unsupported")
+        if discovery:
+            if not info.st_mode & stat.S_IRUSR:
+                return _Location(configured, "unreadable")
+            return _Location(path, "symlink" if links else "present")
         if not links:
             return _Location(path, "present")
         binding = self._binding(path, links)
@@ -292,13 +348,7 @@ class ConfigStore:
             resolved = (location.path.relative_to(self.root) if location.path.is_relative_to(self.root)
                         else location.path)
             components = {part.lower() for part in resolved.parts}
-            if components.intersection({
-                ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".git-credentials",
-                ".netrc", ".npmrc", ".pypirc", "auth.json", ".credentials.json",
-                "credentials", "credentials.json", "secrets.json", "keyrings",
-                "sessions", "history", "history.jsonl", ".bash_history", ".zsh_history",
-                "workspacestorage", "globalstorage", "hosts.yml", ".claude.json",
-            }):
+            if components.intersection(_PRIVATE_TRANSFER_COMPONENTS):
                 raise ConfigError("Credential, session, and history stores cannot be transferred")
         if details["status"] not in ("present", "symlink"):
             return details, None, None

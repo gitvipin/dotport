@@ -1,6 +1,6 @@
 # Architecture
 
-DotPort is a Python 3.10+ package with Pali 2.0.0 as its only runtime dependency. The catalog declares the only paths available through the CLI and browser. The shared workflows resolve these IDs, handle UTF-8 text and translate manifests into file operations. The lower-level `ConfigStore` also accepts explicit root-relative regular files for Python callers; it is not directly exposed over HTTP.
+DotPort is a Python 3.10+ package with Pali 2.0.0 as its only runtime dependency. The built-in management registry declares the paths currently available through the CLI and browser. The shared workflows resolve these IDs, handle UTF-8 text and translate manifests into file operations. The lower-level `ConfigStore` also accepts explicit root-relative regular files for Python callers; it is not directly exposed over HTTP.
 
 Application preferences are loaded separately from the catalog and
 `ConfigStore`. After argument parsing, the CLI loads a root-scoped INI
@@ -11,9 +11,41 @@ not initialize unless requested. The CLI reports warnings on stderr and
 passes the effective logging preferences to a session that also covers the
 loopback UI.
 
+## Discovery and management
+
+The known catalog describes explicit supported paths and supplies names,
+tool categories, and syntax hints. The management registry is a separate
+subset: it contains the original IDs, including those whose files are
+missing. Discovery does not grant permission to manage a path, and neither
+registration nor a candidate's presence guarantees that it is editable.
+
+The metadata interface, `dotport.discovery.discover_candidates(store)`,
+returns observations for known locations, including missing and ineligible
+ones. Each includes an ID, its root-relative target metadata, a source, a
+filesystem status, and an independent managed flag. Present regular files
+and eligible in-root symlinks are discovered configurations; missing and
+unsupported observations can still explain why a known location did not
+yield an eligible file. Syntax is a presentation hint, not content validation.
+
+Additional callers can supply an ordered mapping of source names to trusted
+provider functions. A provider receives the selected root and yields explicit
+`(id, Target)` pairs. The built-in catalog takes precedence; thereafter the
+first occurrence of an ID or normalized relative path wins. Deduplication is
+by configured path, not inode or resolved symlink destination. Providers are
+not loaded from configuration and cannot alter the registry.
+
+The discovery probe reads metadata through no-follow directory descriptors
+without opening file contents. It follows bounded, user-owned link chains
+only within the root, rejects sensitive locations and link targets, and
+records access failures without stopping the inventory. The known
+`.ssh/config` client configuration is eligible, but keys and other SSH files
+are not. An outside link is reported as unsupported in this interface; the
+existing managed-path approval workflow is unchanged. The regular CLI, UI,
+backup, and transfer interfaces do not consume discovery-only IDs.
+
 ## File operations
 
-The configured path is always a catalog entry for CLI/UI operations. A root-relative catalog path can resolve through file or directory links; arbitrary non-catalog paths accepted by the Python API do not gain symlink traversal. Discovery distinguishes regular files, valid links, missing paths, broken links, circular/excessively deep chains, unsupported objects, and external destinations awaiting approval. Links and final files must be owned by the current user; final files must be regular, singly linked, and without special mode bits. The private backup tree cannot be used as a destination.
+The configured path is always a catalog entry for CLI/UI operations. A root-relative catalog path can resolve through file or directory links; arbitrary non-catalog paths accepted by the Python API do not gain symlink traversal. Managed-path inspection distinguishes regular files, valid links, missing paths, broken links, circular/excessively deep chains, unsupported objects, and external destinations awaiting approval. Links and final files must be owned by the current user; final files must be regular, singly linked, and without special mode bits. The private backup tree cannot be used as a destination.
 
 The selected root is trusted. An outside destination requires an explicit exact canonical path for the requested catalog entry; approval is not a directory grant or a durable allowlist. Resolution gathers metadata, but file bytes are not opened until approval matches. The store walks the canonical destination with directory-relative, no-follow opens and rechecks the configured route and opened parent before committing. Linked editor revisions bind the content hash to the link chain and final parent directory, so identical content at a different destination does not satisfy a stale edit. Writes take a root-scoped advisory lock, snapshot the old bytes and mode, and atomically publish the replacement in the destination directory. The lock coordinates DotPort instances sharing a root, not other editors or all filesystem races.
 
