@@ -8,6 +8,7 @@ let page = "Configurations";
 let transferView = "Export";
 let generation = 0;
 const drafts = new Set();
+const activeEditors = new Set();
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -103,6 +104,15 @@ function saved(result, verb) {
 
 const readable = item => ["present", "symlink"].includes(item.status);
 
+const editorLanguages = {
+  Aliases: "shell",
+  Shell: "shell",
+  Git: "ini",
+  "VS Code": "json",
+  Claude: "json",
+  Codex: "toml",
+};
+
 async function configuration(item, node, currentGeneration, updateListing, current, approvedDestination) {
   try {
     current ??= await api(`/api/config/${item.id}`);
@@ -147,8 +157,9 @@ async function configuration(item, node, currentGeneration, updateListing, curre
         const result = await request(route, extra);
         if (generation !== currentGeneration) return;
         node.replaceChildren();
-        await configuration(item, node, currentGeneration, updateListing, result, approvedDestination);
-        node.querySelector("textarea")?.focus();
+        const editor = await configuration(item, node, currentGeneration, updateListing, result, approvedDestination);
+        if (generation !== currentGeneration) return;
+        editor?.focus();
         saved(result, "File created");
       }
       actions.append(button("Create file", () => create("/api/save", {content: ""}), true));
@@ -156,31 +167,38 @@ async function configuration(item, node, currentGeneration, updateListing, curre
       node.append(element("p", "This file does not exist yet."), actions);
       return;
     }
-    const editor = element("textarea");
-    editor.value = current.content;
-    let baseline = editor.value;
+    const host = element("div", undefined, "editor-host");
+    node.append(host);
+    let baseline = current.content.replace(/\r\n?/g, "\n");
+    function trackDraft(text) {
+      if (text === baseline) drafts.delete(item.id);
+      else drafts.add(item.id);
+    }
+    const editor = await createEditor(host, {
+      text: baseline,
+      label: item.label,
+      language: editorLanguages[item.category],
+      onChange: trackDraft,
+    });
+    if (generation !== currentGeneration) {
+      editor.destroy();
+      return;
+    }
+    activeEditors.add(editor);
     function update(result) {
       current = result;
       syncListing();
       baseline = current.content.replace(/\r\n?/g, "\n");
-      if (editor.value === baseline) drafts.delete(item.id);
-      else drafts.add(item.id);
+      trackDraft(editor.getText());
     }
-    editor.spellcheck = false;
-    editor.setAttribute("aria-label", item.label);
-    editor.addEventListener("input", () => {
-      if (editor.value === baseline) drafts.delete(item.id);
-      else drafts.add(item.id);
-    });
-    node.append(editor);
     const actions = element("div", undefined, "bar");
     const saveButton = button("Save", async () => {
-      if (editor.value === baseline) {
+      if (editor.getText() === baseline) {
         notice("No change.");
         return;
       }
       const crlf = current.content.includes("\r\n") && !current.content.replaceAll("\r\n", "").includes("\n");
-      const submitted = crlf ? editor.value.replaceAll("\n", "\r\n") : editor.value;
+      const submitted = crlf ? editor.getText().replaceAll("\n", "\r\n") : editor.getText();
       const result = await request("/api/save", {content: submitted});
       if (generation !== currentGeneration) return;
       update(result);
@@ -192,14 +210,16 @@ async function configuration(item, node, currentGeneration, updateListing, curre
     actions.append(saveButton, backupButton);
     if (item.template) actions.append(button("Load template", async () => {
       if (!confirm("Replace this configuration with the example? Existing contents will be backed up.")) return;
-      if (editor.value !== baseline && !confirm("Discard the unsaved edit?")) return;
+      const draft = editor.getText();
+      if (draft !== baseline && !confirm("Discard the unsaved edit?")) return;
       const result = await request("/api/template");
       if (generation !== currentGeneration) return;
-      editor.value = result.content;
+      if (editor.getText() === draft) editor.setText(result.content.replace(/\r\n?/g, "\n"));
       update(result);
       saved(result, "Template loaded");
     }));
     node.append(actions);
+    return editor;
   } catch (error) {
     if (generation === currentGeneration) node.append(element("p", error.message));
   }
@@ -577,6 +597,10 @@ async function settings(currentGeneration) {
     ["Application configuration", `${stateDir}/config.ini`],
     ["Application theme", document.documentElement.dataset.theme],
     ["Editor theme", document.documentElement.dataset.editorTheme],
+    ["Editor engine", document.documentElement.dataset.editorEngine],
+    ["Syntax highlighting", document.documentElement.dataset.editorEngine === "native"
+      ? "Not available in native editor"
+      : document.documentElement.dataset.syntaxHighlighting === "true" ? "Enabled" : "Disabled"],
     ["Log location", `${stateDir}/dotport.log`],
     ["Log level", logs.log_level],
     ["File logging preference", logs.file_logging ? "Enabled" : "Disabled"],
@@ -601,7 +625,7 @@ function helpPage() {
     ["Find and edit configurations", "Search by category, tool, name or path. Expand a category and open an individual file. To create a missing file, expand Missing configurations and choose Create file or Create from template when offered. Saving a change backs up the previous contents. If the file changed on disk, copy your draft before refreshing, then reconcile the changes before saving."],
     ["Backups and restoration", "Use Back up on-disk file in an editor to create a manual backup. In Backups, select Restore to recover earlier contents or Undo creation to remove a file created by DotPort. Confirm the target before proceeding."],
     ["Export and import", "In Transfer → Export, select files, review their contents and download the ZIP. Exports are not encrypted. In Transfer → Import, open a DotPort ZIP or legacy JSON manifest, preview the plan, and apply selected changes. Replaced files are backed up."],
-    ["Application configuration and themes", "Settings shows the path to config.ini. Set theme = light or theme = dark in [ui] for the application and in [editor] for the editor. Restart DotPort to apply changes. Missing or invalid values use light for the application and dark for the editor."],
+    ["Application configuration and themes", "Settings shows the path to config.ini. Set theme = light or theme = dark in [ui] for the application and in [editor] for the editor. Restart DotPort to apply changes. The editor defaults to dark with CodeMirror and syntax highlighting. In [editor], set engine = native for a plain textarea, or syntax_highlighting = false to keep CodeMirror without syntax colors."],
     ["Logging", "Settings shows the log path and preferences. The [logging] section controls level, file_logging, max_bytes and backup_count. If file logging is disabled or unavailable, use console diagnostics."],
     ["Troubleshooting", "If the page cannot connect, check that the server is still running and use its exact URL. Run dotport doctor to inspect supported paths. If a link is broken, fix it outside DotPort and refresh."],
   ];
@@ -635,6 +659,8 @@ function transferPage() {
 
 async function render() {
   const current = ++generation;
+  for (const editor of activeEditors) editor.destroy();
+  activeEditors.clear();
   drafts.clear();
   panel.replaceChildren();
   navigation.replaceChildren();

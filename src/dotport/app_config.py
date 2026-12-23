@@ -16,6 +16,10 @@ from .app_logging import LOG_LEVELS, _DIRECTORY, open_root
 
 DEFAULT_THEME = "light"
 DEFAULT_EDITOR_THEME = "dark"
+DEFAULT_EDITOR_ENGINE = "codemirror"
+DEFAULT_SYNTAX_HIGHLIGHTING = "true"
+_EDITOR_ENGINES = {"codemirror", "native"}
+_BOOLEAN_VALUES = {"true", "false"}
 _THEMES = {"light", "dark"}
 DEFAULT_LOG_LEVEL = "INFO"
 DEFAULT_MAX_BYTES = 1048576
@@ -41,6 +45,8 @@ class AppConfig:
     backup_count: int = DEFAULT_BACKUP_COUNT
     theme: str = DEFAULT_THEME
     editor_theme: str = DEFAULT_EDITOR_THEME
+    editor_engine: str = DEFAULT_EDITOR_ENGINE
+    syntax_highlighting: bool = DEFAULT_SYNTAX_HIGHLIGHTING == "true"
 
 
 def _load_from_root(manager, root, initialize):
@@ -108,7 +114,11 @@ def _publish_defaults(directory):
         "backup_count": str(DEFAULT_BACKUP_COUNT),
     }
     defaults["ui"] = {"theme": DEFAULT_THEME}
-    defaults["editor"] = {"theme": DEFAULT_EDITOR_THEME}
+    defaults["editor"] = {
+        "engine": DEFAULT_EDITOR_ENGINE,
+        "theme": DEFAULT_EDITOR_THEME,
+        "syntax_highlighting": DEFAULT_SYNTAX_HIGHLIGHTING,
+    }
     staging = f".config-{uuid4().hex}.tmp"
     fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
@@ -189,9 +199,14 @@ def load_app_config(root: Path | str | None = None, *, initialize: bool = False)
                  "light or dark", section="ui")
     editor_theme = read("theme", DEFAULT_EDITOR_THEME, _THEMES.__contains__,
                         "light or dark", section="editor")
+    editor_engine = read("engine", DEFAULT_EDITOR_ENGINE, _EDITOR_ENGINES.__contains__,
+                         "codemirror or native", section="editor")
+    highlighting = read("syntax_highlighting", DEFAULT_SYNTAX_HIGHLIGHTING,
+                        _BOOLEAN_VALUES.__contains__, "true or false", section="editor")
     warning = f".dotport/config.ini: {'; '.join(warnings)}" if warnings else None
     return AppConfig(log_level=level, warning=warning, file_logging=enabled,
-                     max_bytes=max_bytes, backup_count=backup_count, theme=theme, editor_theme=editor_theme)
+                     max_bytes=max_bytes, backup_count=backup_count, theme=theme, editor_theme=editor_theme,
+                     editor_engine=editor_engine, syntax_highlighting=highlighting == "true")
 
 
 def _fallback(reason):

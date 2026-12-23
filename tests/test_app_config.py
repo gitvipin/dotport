@@ -16,7 +16,7 @@ from unittest.mock import patch
 from dotport.app_config import AppConfig, load_app_config
 from dotport.cli import main
 _DEFAULT_INI = (b"[logging]\nlevel = INFO\nfile_logging = true\n"
-                b"max_bytes = 1048576\nbackup_count = 3\n\n[ui]\ntheme = light\n\n[editor]\ntheme = dark\n\n")
+                b"max_bytes = 1048576\nbackup_count = 3\n\n[ui]\ntheme = light\n\n[editor]\nengine = codemirror\ntheme = dark\nsyntax_highlighting = true\n\n")
 
 
 class AppConfigTests(unittest.TestCase):
@@ -82,6 +82,27 @@ class AppConfigTests(unittest.TestCase):
                     self.assertIn("[editor] theme", config.warning)
                     self.assertIn("using default dark", config.warning)
                 self.assertEqual(self.path.read_bytes(), data)
+
+    def test_editor_engine_and_highlighting_preferences(self):
+        for settings, engine, highlighting, warns in [
+            (b"", "codemirror", True, False),
+            (b"engine = native\n", "native", True, False),
+            (b"engine = native\nsyntax_highlighting = false\n", "native", False, False),
+            (b"engine = codemirror\nsyntax_highlighting = false\n", "codemirror", False, False),
+            (b"engine = unexpected\nsyntax_highlighting = invalid\n", "codemirror", True, True),
+        ]:
+            with self.subTest(settings=settings):
+                original = b"[editor]\n" + settings
+                self.write(original)
+                config = load_app_config(self.root, initialize=True)
+                self.assertEqual((config.editor_engine, config.syntax_highlighting),
+                                 (engine, highlighting))
+                self.assertEqual(bool(config.warning), warns)
+                if warns:
+                    self.assertIn("[editor] engine must be codemirror or native", config.warning)
+                    self.assertIn("[editor] syntax_highlighting must be true or false", config.warning)
+                    self.assertNotIn("unexpected", config.warning)
+                self.assertEqual(self.path.read_bytes(), original)
 
     def test_supported_levels(self):
         for level in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):

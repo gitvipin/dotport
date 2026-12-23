@@ -36,6 +36,8 @@ _BROWSER_GROUPS = {
 _ASSETS = {
     "/": ("index.html", "text/html"),
     "/style.css": ("style.css", "text/css"),
+    "/editor.js": ("editor.js", "text/javascript"),
+    "/codemirror.js": ("codemirror.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
 }
@@ -50,7 +52,7 @@ class _Handler(BaseHTTPRequestHandler):
         # Never log request paths, config content, or backup IDs.
         pass
 
-    def _send(self, status, data, content_type="application/json"):
+    def _send(self, status, data, content_type="application/json", *, style_nonce=None):
         self.send_response(status)
         if content_type == "application/zip":
             self.send_header("Content-Disposition", 'attachment; filename="dotport-environment.zip"')
@@ -61,8 +63,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy",
-                         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'")
+        policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'"
+        if style_nonce:
+            policy += f"; style-src 'self' 'nonce-{style_nonce}'"
+        self.send_header("Content-Security-Policy", policy)
         self.end_headers()
         self.wfile.write(data)
 
@@ -86,11 +90,20 @@ class _Handler(BaseHTTPRequestHandler):
             if route in _ASSETS:
                 resource, media = _ASSETS[route]
                 data = files("dotport").joinpath("static", resource).read_bytes()
+                style_nonce = None
                 if route == "/":
                     data = data.replace(b"{{theme}}", self.server.config.theme.encode("ascii"))
                     data = data.replace(b"{{editor_theme}}", self.server.config.editor_theme.encode("ascii"))
                     data = data.replace(b"{{version}}", __version__.encode("ascii"))
-                self._send(200, data, media)
+                    data = data.replace(b"{{editor_engine}}", self.server.config.editor_engine.encode("ascii"))
+                    highlighting = b"true" if self.server.config.syntax_highlighting else b"false"
+                    data = data.replace(b"{{syntax_highlighting}}", highlighting)
+                    # CodeMirror mounts its own stylesheet. Allow only this page's
+                    # style modules, without permitting arbitrary inline styles.
+                    if self.server.config.editor_engine == "codemirror":
+                        style_nonce = secrets.token_urlsafe(24)
+                    data = data.replace(b"{{editor_style_nonce}}", (style_nonce or "").encode("ascii"))
+                self._send(200, data, media, style_nonce=style_nonce)
             elif route == "/api/status":
                 targets = flow.inventory(self.server.store)
                 for item in targets:

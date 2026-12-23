@@ -1,11 +1,14 @@
 <!doctype html>
-<html lang="en" data-theme="{{theme}}" data-editor-theme="{{editor_theme}}">
+<html lang="en" data-theme="{{theme}}" data-editor-theme="{{editor_theme}}"
+      data-editor-engine="{{editor_engine}}" data-syntax-highlighting="{{syntax_highlighting}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="editor-style-nonce" nonce="{{editor_style_nonce}}">
   <title>DotPort · Your environment. Everywhere.</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
+  <script src="/editor.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>

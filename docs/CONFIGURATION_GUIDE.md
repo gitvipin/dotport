@@ -18,7 +18,9 @@ backup_count = 3
 theme = light
 
 [editor]
+engine = codemirror
 theme = dark
+syntax_highlighting = true
 ```
 
 Choose `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case insensitive).
@@ -53,9 +55,28 @@ Set `theme = light` or `theme = dark` in the `[ui]` section and restart
 use light; invalid values warn on stderr and also use light. DotPort does
 not rewrite existing INI files.
 
-Set `theme = dark` or `theme = light` in the separate `[editor]` section to
-style the configuration text area independently. Dark is the default when
-the editor setting is missing or invalid. Restart DotPort to apply changes.
+The **Settings** screen shows the configured editor preferences. Edit the
+`[editor]` section and restart DotPort to apply changes:
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `engine` | `codemirror`, `native` | `codemirror` |
+| `theme` | `dark`, `light` | `dark` |
+| `syntax_highlighting` | `true`, `false` | `true` |
+
+Editor appearance is independent of `[ui] theme`. Missing settings use the
+defaults. Invalid values warn on stderr and use the default for that setting,
+without modifying the INI file. The native editor never loads CodeMirror and
+does not use the highlighting setting. If CodeMirror fails to load, DotPort
+shows a notice and opens the native editor.
+
+CodeMirror highlights shell/Bash, INI-style Git configuration, standard JSON,
+and TOML. Vim, Screen and unknown formats open as plain text. JSON with comments
+or other extensions is not a separate language mode. Syntax errors do not block
+saving. The editor does not autoformat or execute your configuration. An
+unchanged save is a no-op; edits preserve LF and uniform CRLF conventions as
+before. Files with mixed line endings retain their original bytes when
+unchanged; editing them uses the existing newline normalization behavior.
 
 ### Persistent diagnostics
 

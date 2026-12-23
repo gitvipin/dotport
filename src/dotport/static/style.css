@@ -165,13 +165,13 @@ td button { margin-top: 6px; }
 }
 .catalog-missing > div { margin-inline-start: 10px; }
 
-:root[data-editor-theme="light"] {
+[data-editor-theme="light"] {
   --editor-bg: #fff;
   --editor-ink: #202a34;
   --editor-border: #9ca9b7;
   --editor-selection: #cbe5fa;
 }
-:root[data-editor-theme="dark"] {
+[data-editor-theme="dark"] {
   --editor-bg: #151c25;
   --editor-ink: #e9edf2;
   --editor-border: #75869a;
@@ -183,9 +183,44 @@ td button { margin-top: 6px; }
   border-color: var(--editor-border);
   caret-color: currentColor;
 }
-[data-editor-theme="light"] .catalog-editor textarea { color-scheme: light; }
-[data-editor-theme="dark"] .catalog-editor textarea { color-scheme: dark; }
+[data-editor-theme="light"] .editor-host, .editor-host [data-editor-theme="light"] { color-scheme: light; }
+[data-editor-theme="dark"] .editor-host, .editor-host [data-editor-theme="dark"] { color-scheme: dark; }
 .catalog-editor textarea::selection {
   background: var(--editor-selection);
   color: var(--editor-ink);
 }
+
+/* CodeMirror is optional; these rules do not load the module. */
+[data-editor-theme="light"] {
+  --editor-comment: #526279;
+  --editor-keyword: #803680;
+  --editor-value: #1d6147;
+  --editor-key: #235889;
+  --editor-number: #8b441e;
+}
+[data-editor-theme="dark"] {
+  --editor-comment: #a7b6c9;
+  --editor-keyword: #e7a8ec;
+  --editor-value: #9fdbad;
+  --editor-key: #a9d1fa;
+  --editor-number: #ffc48f;
+}
+.editor-host .cm-editor {
+  height: 290px;
+  color: var(--editor-ink);
+  background: var(--editor-bg);
+  border: 1px solid var(--editor-border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.editor-host .cm-editor.cm-focused { outline: 2px solid var(--accent); outline-offset: 3px; }
+.editor-host .cm-scroller { font: 14px/1.5 ui-monospace, monospace; }
+.editor-host .cm-content { padding-block: 10px; caret-color: var(--editor-ink); tab-size: 4; }
+.editor-host .cm-content ::selection { background: var(--editor-selection); color: var(--editor-ink); }
+.editor-host .cm-gutters { background: var(--editor-bg); color: var(--editor-comment); border-color: var(--editor-border); }
+.editor-host .cm-line { padding-inline: 10px; }
+.editor-host .tok-comment { color: var(--editor-comment); }
+.editor-host :is(.tok-keyword, .tok-heading, .tok-atom) { color: var(--editor-keyword); }
+.editor-host :is(.tok-string, .tok-string2, .tok-quote) { color: var(--editor-value); }
+.editor-host :is(.tok-propertyName, .tok-variableName, .tok-definition, .tok-typeName) { color: var(--editor-key); }
+.editor-host :is(.tok-number, .tok-bool) { color: var(--editor-number); }
