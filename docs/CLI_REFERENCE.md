@@ -1,6 +1,16 @@
 # CLI reference
 
-Use `dotport [--root DIRECTORY] COMMAND`. The root defaults to the current user's home and must already exist. Put `--root` before the command. Use `dotport COMMAND --help` for arguments; `dotport --version` displays the installed release version.
+Use `dotport [--root DIRECTORY] [--log-level LEVEL] COMMAND`. The root defaults to the current user's home and must already exist. Put global options before the command. Use `dotport COMMAND --help` for arguments; `dotport --version` displays the installed release version.
+
+Diagnostics use stderr, leaving command results on stdout. The default level is
+`INFO`; choose `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case insensitive).
+The level also applies to diagnostics from the loopback UI. DotPort does not
+create log files. To retain stderr, including existing CLI error messages, use
+shell redirection, for example:
+
+```sh
+dotport --log-level DEBUG discover 2> dotport-diagnostics.log
+```
 
 | Command | What it does |
 | --- | --- |

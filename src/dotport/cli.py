@@ -1,6 +1,7 @@
-"""DotPort's standard-library command line."""
+"""DotPort's command line."""
 
 import argparse
+import logging
 from datetime import datetime
 import os
 from pathlib import Path
@@ -10,16 +11,23 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
+from pali import getLogger
+
 from . import archive
+from .app_logging import LOG_LEVELS, console_logging, log_failure
 from .config import ConfigError, ConfigStore
 from .version import __version__
 from . import workflows as flow
+
+_LOG = getLogger(__name__)
 
 
 def _parser():
     parser = argparse.ArgumentParser(prog="dotport", description="Your environment. Everywhere.")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", type=Path, help="existing configuration root (default: home)")
+    parser.add_argument("--log-level", type=str.upper, choices=LOG_LEVELS, default="INFO",
+                        help="diagnostic verbosity on stderr (default: INFO)")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="list supported settings, paths and status")
     commands.add_parser("discover", help="list existing supported settings")
@@ -112,8 +120,16 @@ def _edit(store, key, before, approved):
 
 
 def main(argv=None) -> int:
-    parser = _parser()
-    args = parser.parse_args(argv)
+    args = _parser().parse_args(argv)
+    with console_logging(args.log_level):
+        _LOG.info("DotPort started: %s", args.command)
+        try:
+            return _run(args)
+        finally:
+            _LOG.info("DotPort stopped: %s", args.command)
+
+
+def _run(args):
     command = args.command
     try:
         store = ConfigStore(args.root)
@@ -152,6 +168,7 @@ def main(argv=None) -> int:
                 else:
                     args.output.mkdir(mode=0o700)
                     _write_export(args.output / archive.MANIFEST, bundle)
+                _LOG.info("Export written (%d selections)", len(args.ids))
                 print(f"Exported {len(args.ids)} selections.")
         elif command == "import":
             approvals = _approvals(args.approve_destination)
@@ -216,6 +233,11 @@ def main(argv=None) -> int:
                             content = _input(stream)
                     _report(flow.save(store, key, content, before["revision"], approved=approved))
     except (OSError, ValueError) as exc:
+        log_failure(_LOG, logging.ERROR, command, exc)
         print(f"dotport: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        log_failure(_LOG, logging.ERROR, command, exc)
+        print("dotport: unexpected operation error", file=sys.stderr)
         return 1
     return 0

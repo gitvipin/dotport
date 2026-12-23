@@ -2,6 +2,7 @@
 
 import contextlib
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import io
 import json
@@ -13,8 +14,10 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
 from dotport import ConfigError, ConfigStore
+from dotport.app_logging import console_logging
 from dotport import workflows as flow
 from dotport import archive
 from dotport.catalog import targets
@@ -181,6 +184,28 @@ class HTTPTests(unittest.TestCase):
             return response.status, content, response.headers
         finally:
             conn.close()
+
+    def test_http_diagnostics_omit_request_data_and_exception_messages(self):
+        stderr = io.StringIO()
+        secret = "synthetic-private-marker"
+        headers = {**self.headers, "X-DotPort-CSRF": secret}
+        with contextlib.redirect_stderr(stderr), console_logging("DEBUG"):
+            with ThreadPoolExecutor(max_workers=4) as workers:
+                requests = [workers.submit(self.request, "/api/save?token=" + secret,
+                                           {"content": secret}, headers) for _ in range(8)]
+                self.assertEqual([result.result()[0] for result in requests], [403] * 8)
+            with patch("dotport.server.flow.inspect", side_effect=ValueError(secret)):
+                self.assertEqual(self.request("/api/config/alias")[0], 400)
+            with patch("dotport.server.flow.inspect", side_effect=RuntimeError(secret)):
+                with self.assertRaises(http.client.RemoteDisconnected):
+                    self.request("/api/config/alias")
+        diagnostics = stderr.getvalue()
+        self.assertEqual(diagnostics.count("WARNING dotport.server: Rejected HTTP write"), 8)
+        self.assertIn("WARNING dotport.server: HTTP read failed (ValueError)", diagnostics)
+        self.assertIn("ERROR dotport.server: HTTP request failed (RuntimeError)", diagnostics)
+        self.assertNotIn(secret, diagnostics)
+        self.assertNotIn(self.headers["X-DotPort-CSRF"], diagnostics)
+        self.assertNotIn("Traceback", diagnostics)
 
     def test_static_assets_and_local_request_checks(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")

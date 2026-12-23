@@ -1,13 +1,19 @@
 """Shared CLI and browser workflows for supported configuration targets."""
 
 import json
+import logging
 from pathlib import Path
 import re
 from importlib.resources import files
 
+from pali import getLogger
+
 from . import archive
+from .app_logging import log_failure
 from .catalog import targets
 from .config import ConfigError, ConfigStore, revision
+
+_LOG = getLogger(__name__)
 
 CATALOG = targets()
 READABLE = ("present", "symlink")
@@ -27,12 +33,14 @@ def target(key):
 
 
 def inventory(store):
-    return [
+    items = [
         {"id": key, "category": item.category, "label": item.label,
          **store.details(item.path),
          "template": bool(item.template)}
         for key, item in CATALOG.items()
     ]
+    _LOG.debug("Inspected %d supported configuration targets", len(items))
+    return items
 
 
 def inspect(store, key, *, approved=None, **options):
@@ -74,6 +82,10 @@ def save_result(store, key, content, expected, *, approved=None):
     item = target(key)
     saved = store.write_result(item.path, text_bytes(content), expected=expected,
                                create_parents=True, track_creation=True, approved=approved)
+    if saved["backup"] is not None:
+        _LOG.info("Configuration saved with recovery snapshot: %s", key)
+    else:
+        _LOG.debug("Configuration unchanged: %s", key)
     return {**saved, "content": content}
 
 
@@ -147,6 +159,7 @@ def export_bundle(store, keys, *, approvals=None, reviewed=None):
     items = review_export(store, keys, approvals=approvals, reviewed=reviewed)
     if reviewed is not None and reviewed != export_revisions(items):
         raise ConfigError("Export selection or configuration changed; review again")
+    _LOG.info("Preparing export bundle (%d selections)", len(items))
     return {
         "format": "dotport",
         "version": 1,
@@ -246,6 +259,7 @@ def preview(store, bundle, *, approvals=None, reviewed=None):
         plan.append({"id": key, **details, "action": action, "revision": version,
                      "approved_destination": approved, "reason": reason, "sha256": incoming,
                      "binding": binding})
+    _LOG.debug("Evaluated import plan (%d selections)", len(plan))
     return plan
 
 
@@ -270,8 +284,11 @@ def apply(store, bundle, reviewed, *, selected=None, approvals=None):
                 backup = save(store, key, bundle["configurations"][key]["text"], item["revision"],
                               approved=item["approved_destination"])
         except (ConfigError, OSError) as exc:
+            log_failure(_LOG, logging.WARNING, "Import save", exc)
             results.append({"id": key, "action": "failed", "backup": getattr(exc, "backup", None),
                             "error": str(exc)})
         else:
             results.append({"id": key, "action": item["action"], "backup": backup})
+    failed = sum(item["action"] == "failed" for item in results)
+    _LOG.info("Import apply finished (%d selections, %d failed)", len(results), failed)
     return results

@@ -14,7 +14,11 @@ import re
 import stat
 from uuid import uuid4
 
+from pali import getLogger
+
 from .catalog import targets
+
+_LOG = getLogger(__name__)
 
 
 class ConfigError(ValueError):
@@ -397,7 +401,9 @@ class ConfigStore:
                     raise FileNotFoundError(target)
                 if expected is not _UNSET and expected != location.revision(file.data):
                     raise ConfigError("Configuration changed since it was opened; reload before backing it up")
-                return self._snapshot(state, parts, file, location)
+                backup_id = self._snapshot(state, parts, file, location)
+        _LOG.info("Configuration backup created")
+        return backup_id
 
     def write(self, target: str, data: bytes, *, expected=_UNSET, create_parents=False,
               track_creation=False, approved=None) -> str | None:
@@ -458,12 +464,14 @@ class ConfigStore:
             ):
                 raise ConfigError("Backup destination does not match the current configuration link")
             if data is None and location.status == "missing":
+                _LOG.info("Restore needed no changes")
                 return None
             with self._open_location(location, create=data is not None) as (directory, name):
                 current = _read(directory, name)
                 self._check_location(parts, location, directory)
                 if data is None:
                     if current is None:
+                        _LOG.info("Restore needed no changes")
                         return None
                     if revision(current.data) != record["created_sha256"]:
                         raise ConfigError("Created file has changed; refusing to remove it")
@@ -473,13 +481,16 @@ class ConfigStore:
                     self._check_location(parts, location, directory)
                     os.unlink(name, dir_fd=directory)
                     os.fsync(directory)
+                    _LOG.info("Restore removed a DotPort-created configuration")
                     return previous
                 mode = record["mode"]
                 if current is not None and current.data == data and stat.S_IMODE(current.info.st_mode) == mode:
+                    _LOG.info("Restore needed no changes")
                     return None
                 previous = self._snapshot(state, parts, current, location) if current else None
                 _replace(directory, name, data, mode, current,
                          lambda: self._check_location(parts, location, directory))
+                _LOG.info("Configuration restored")
                 return previous
 
 

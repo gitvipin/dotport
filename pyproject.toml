@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Discover, manage, back up, and move developer settings"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["pali==2.0.0"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",

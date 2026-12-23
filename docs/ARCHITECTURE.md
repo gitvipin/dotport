@@ -1,6 +1,6 @@
 # Architecture
 
-DotPort is a Python 3.10+ package with no third-party runtime dependencies. The catalog declares the only paths available through the CLI and browser. The shared workflows resolve these IDs, handle UTF-8 text and translate manifests into file operations. The lower-level `ConfigStore` also accepts explicit root-relative regular files for Python callers; it is not directly exposed over HTTP.
+DotPort is a Python 3.10+ package with Pali 2.0.0 as its only runtime dependency. The catalog declares the only paths available through the CLI and browser. The shared workflows resolve these IDs, handle UTF-8 text and translate manifests into file operations. The lower-level `ConfigStore` also accepts explicit root-relative regular files for Python callers; it is not directly exposed over HTTP.
 
 ## File operations
 
@@ -17,3 +17,8 @@ The HTTP server binds to IPv4 loopback only. It checks the exact Host on every r
 ZIPs carry one `dotport.json` entry. The archive module bounds physical and uncompressed sizes, validates the member and compression type, and reads the entry without extraction. The same manifest parser and transfer workflows are used for CLI ZIPs, legacy directory manifests and browser uploads. Catalog IDs are the only inputs to target resolution. Review revisions (including link bindings), approved paths, and incoming digests are local plan data, not portable metadata. Apply rechecks the plan before writing and uses the same guarded save path as the editor. Each selected file reports its own outcome; an import is not a transaction.
 
 See the [migration guide](MIGRATION.md) for the format and the [privacy guide](PRIVACY.md) for security boundaries.
+The CLI configures the named `dotport` logger through Pali for the lifetime of
+each command, including the foreground HTTP server. Child loggers share that
+stderr handler. Imports do not configure handlers. Diagnostic records use
+operational metadata, not request data, configuration content, or raw
+exceptions; existing command and HTTP responses remain separate.

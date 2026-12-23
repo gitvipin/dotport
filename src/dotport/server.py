@@ -4,13 +4,20 @@ import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 import json
+import logging
 import secrets
+import sys
 from urllib.parse import urlsplit
 import webbrowser
 
+from pali import getLogger
+
+from .app_logging import log_failure
 from .config import ConfigError
 from .version import __version__
 from . import archive, workflows as flow
+
+_LOG = getLogger(__name__)
 
 _ASSETS = {
     "/": ("index.html", "text/html"),
@@ -56,6 +63,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self._local():
+            _LOG.warning("Rejected HTTP read: invalid local host or origin")
             self._json(403, {"error": "Use the exact loopback URL printed by DotPort"})
             return
         try:
@@ -75,14 +83,17 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, flow.inspect(self.server.store, route.removeprefix("/api/config/")))
             else:
                 self._json(404, {"error": "Unknown endpoint"})
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            log_failure(_LOG, logging.DEBUG, "HTTP read", exc)
             self._json(404, {"error": "File no longer exists; refresh and try again"})
         except (ValueError, OSError) as exc:
+            log_failure(_LOG, logging.WARNING, "HTTP read", exc)
             self._json(400, {"error": str(exc)})
 
     def do_POST(self):
         token = self.headers.get("X-DotPort-CSRF", "")
         if not self._local(write=True) or not secrets.compare_digest(token.encode(), self.server.token.encode()):
+            _LOG.warning("Rejected HTTP write: invalid local origin or session token")
             self._json(403, {"error": "Local origin and valid session token required"})
             return
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
@@ -111,6 +122,7 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self._json(200, result)
         except (KeyError, TypeError, ValueError, RecursionError, OSError) as exc:
+            log_failure(_LOG, logging.WARNING, "HTTP write", exc)
             self._json(400, {"error": str(exc) if isinstance(exc, (ConfigError, OSError)) else "Invalid request data"})
 
     def _action(self, route, data):
@@ -169,13 +181,20 @@ class DotPortServer(ThreadingHTTPServer):
         self.origin = f"http://{self.authority}"
         self.token = secrets.token_urlsafe(32)
 
+    def handle_error(self, request, client_address):
+        log_failure(_LOG, logging.ERROR, "HTTP request", sys.exc_info()[1])
+
 
 def serve(store, port, open_browser=False):
     with DotPortServer(store, port) as server:
+        _LOG.info("Loopback HTTP server listening on port %d", server.server_address[1])
         print(f"DotPort is running at {server.origin} (Ctrl+C to stop)", flush=True)
-        if open_browser:
-            webbrowser.open(server.origin)
         try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+            if open_browser:
+                webbrowser.open(server.origin)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+        finally:
+            _LOG.info("Loopback HTTP server stopped")
