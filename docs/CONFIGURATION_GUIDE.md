@@ -4,22 +4,33 @@
 
 On the first normal command, DotPort creates `~/.dotport/config.ini` and
 its parent directory if they are missing. Installation, module imports,
-`--help`, and `--version` do not initialize preferences. To change the
-default console logging level, edit the UTF-8 INI file in your editor:
+`--help`, and `--version` do not initialize preferences or create logs.
+The generated UTF-8 INI file contains these defaults:
 
 ```ini
 [logging]
 level = INFO
+file_logging = true
+max_bytes = 1048576
+backup_count = 3
 ```
 
 Choose `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case insensitive).
 The INI follows standard ConfigParser rules, including inheritance from
 `[DEFAULT]`. An explicit `--log-level` (including `--log-level INFO`) takes
-precedence over a valid configured level. The generated file always contains
-the application default, `INFO`, even if the first command uses a CLI
-override. If initialization fails or the configuration is invalid or
-unreadable, DotPort warns on stderr and uses `INFO` in memory unless a CLI
-override is supplied. A file that omits the setting also uses `INFO`.
+precedence over the configured level for both console and file output, but
+is not saved. Existing files containing only `level` remain valid; omitted
+settings use the defaults above without rewriting the file.
+
+- `file_logging`: Set to `false` to use only stderr and create no log or lock file.
+- `max_bytes`: Positive integer; approximate rollover threshold in bytes.
+- `backup_count`: Integer from 1 to 1000; number of numbered backups used by
+  rotation. Reducing this setting does not remove older files above the new limit.
+
+Invalid values warn on stderr and fall back to defaults for that setting,
+except an invalid `file_logging` value disables persistent logging. An
+unreadable or malformed INI also falls back to console-only diagnostics at
+`INFO` unless a CLI level is supplied.
 
 With `--root DIRECTORY`, DotPort uses only `DIRECTORY/.dotport/config.ini`
 for application preferences; it does not fall back to the home file. The
@@ -28,6 +39,29 @@ file without hard links. To initialize the file, the `.dotport` directory
 must be owned by the invoking user and not writable by group or others.
 DotPort never replaces or repairs an existing file, and CLI overrides are
 not saved. These preferences are separate from the developer settings below.
+
+### Persistent diagnostics
+
+On supported Linux systems, DotPort appends timestamped diagnostics to
+`~/.dotport/dotport.log` (or `DIRECTORY/.dotport/dotport.log` with `--root`).
+The default is approximately 1 MiB per log with three backups,
+`dotport.log.1` through `dotport.log.3`. Stderr diagnostics still work as
+before, and command results stay on stdout.
+
+The application directory must be owned by the invoking user, have mode
+`0700`, and be reached without symlinks. The directory is the access
+boundary: Pali's rollover can create active logs that later become backups
+with mode `0644` under a `022` umask. Do not make the directory accessible to
+other users or move logs to a shared location. DotPort does not change the
+process umask or repair permissions.
+
+Only one process per application directory can write logs. A second process
+continues with stderr without waiting for the log lock. The kernel releases
+ownership on exit, including crashes; do not delete `dotport.log.lock` while
+DotPort is running. Unsafe or unavailable destinations cause a warning and
+console fallback. Persistent logging requires Linux `/proc` descriptor paths,
+working advisory file locks, and a umask that masks group and other write
+bits. macOS and unsupported environments use console diagnostics only.
 
 ## Supported developer configurations
 

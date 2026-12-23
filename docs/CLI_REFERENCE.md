@@ -6,9 +6,10 @@ Diagnostics use stderr, leaving command results on stdout. An explicit
 `--log-level` overrides the [application preference](CONFIGURATION_GUIDE.md#dotport-application-preferences).
 If neither is set, DotPort uses `INFO`. Choose `DEBUG`, `INFO`, `WARNING`,
 `ERROR`, or `CRITICAL` (case insensitive).
-The level also applies to diagnostics from the loopback UI. DotPort does not
-create log files. To retain stderr, including existing CLI error messages, use
-shell redirection, for example:
+The level also applies to diagnostics from the loopback UI and to
+[persistent logs](CONFIGURATION_GUIDE.md#persistent-diagnostics) when
+available. To retain stderr separately, including existing CLI error
+messages, use shell redirection, for example:
 
 ```sh
 dotport --log-level DEBUG discover 2> dotport-diagnostics.log

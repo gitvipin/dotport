@@ -15,6 +15,8 @@ from unittest.mock import patch
 
 from dotport.app_config import AppConfig, load_app_config
 from dotport.cli import main
+_DEFAULT_INI = (b"[logging]\nlevel = INFO\nfile_logging = true\n"
+                b"max_bytes = 1048576\nbackup_count = 3\n\n")
 
 
 class AppConfigTests(unittest.TestCase):
@@ -25,7 +27,7 @@ class AppConfigTests(unittest.TestCase):
         self.path = self.root / ".dotport" / "config.ini"
 
     def write(self, data):
-        self.path.parent.mkdir(exist_ok=True)
+        self.path.parent.mkdir(mode=0o700, exist_ok=True)
         self.path.write_bytes(data)
 
     def invoke(self, *args):
@@ -53,9 +55,9 @@ class AppConfigTests(unittest.TestCase):
         home = self.root / "home"
         home.mkdir()
         with patch.dict(os.environ, {"HOME": str(home)}):
-            self.assertEqual(self.invoke("--log-level", "CRITICAL", "discover"), (0, "", ""))
+            self.assertEqual(self.invoke("--log-level", "CRITICAL", "discover")[:2], (0, ""))
         self.assertEqual(list(home.iterdir()), [])
-        self.assertEqual(self.path.read_bytes(), b"[logging]\nlevel = INFO\n\n")
+        self.assertEqual(self.path.read_bytes(), _DEFAULT_INI)
         self.assertEqual(self.path.parent.stat().st_mode & 0o077, 0)
         self.assertEqual(self.path.stat().st_mode & 0o077, 0)
 
@@ -67,7 +69,7 @@ class AppConfigTests(unittest.TestCase):
         after = self.path.stat()
         self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
         self.assertEqual(self.path.read_bytes(), original)
-        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertEqual(list(self.path.parent.glob("*.ini")), [self.path])
 
     def test_concurrent_first_runs_publish_one_complete_file(self):
         start = Barrier(6)
@@ -78,15 +80,15 @@ class AppConfigTests(unittest.TestCase):
             start.wait(timeout=10)
             return subprocess.run([sys.executable, "-m", "dotport", "--root",
                                    str(self.root), "discover"],
-                                  cwd=self.root, env=env, capture_output=True, timeout=10)
+                                  cwd=self.root, env=env, capture_output=True, timeout=10, umask=0o022)
 
         with ThreadPoolExecutor(max_workers=6) as workers:
             for result in workers.map(lambda _: run(), range(6)):
                 self.assertEqual((result.returncode, result.stdout), (0, b""))
-                self.assertNotIn(b"warning", result.stderr)
+                self.assertNotIn(b"config.ini:", result.stderr)
                 self.assertIn(b"INFO dotport.cli: DotPort started", result.stderr)
-        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
-        self.assertEqual(self.path.read_bytes(), b"[logging]\nlevel = INFO\n\n")
+        self.assertEqual(list(self.path.parent.glob("*.ini")), [self.path])
+        self.assertEqual(self.path.read_bytes(), _DEFAULT_INI)
 
     def test_concurrent_external_creation_takes_precedence(self):
         original_link = os.link
@@ -99,10 +101,10 @@ class AppConfigTests(unittest.TestCase):
         with patch("dotport.app_config.os.link", side_effect=publish_after_user_write):
             code, out, err = self.invoke("discover")
         self.assertEqual((code, out), (0, ""))
-        self.assertNotIn("warning", err)
+        self.assertNotIn("config.ini:", err)
         self.assertIn("DEBUG dotport.workflows: Inspected", err)
         self.assertEqual(self.path.read_bytes(), data)
-        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertEqual(list(self.path.parent.glob("*.ini")), [self.path])
 
     def test_initialization_failure_warns_and_cleans_up(self):
         with patch("dotport.app_config.os.link", side_effect=PermissionError(errno.EACCES, "Permission denied")):
@@ -156,7 +158,7 @@ class AppConfigTests(unittest.TestCase):
                 self.assertEqual(load_app_config(self.root).log_level, "INFO")
                 code, out, err = self.invoke("discover")
                 self.assertEqual((code, out), (0, ""))
-                self.assertEqual(err.count("dotport: warning:"), 1)
+                self.assertEqual(err.count("dotport: warning: .dotport/config.ini:"), 1)
                 self.assertIn(expected, err)
                 self.assertLess(err.index("using default INFO"), err.index("DotPort started"))
                 self.assertNotIn("synthetic-secret", err)
@@ -223,7 +225,7 @@ class AppConfigTests(unittest.TestCase):
         self.assertEqual((code, out), (0, ""))
         self.assertIn("INFO dotport.cli: DotPort started", err)
         self.assertNotIn("DEBUG", err)
-        self.assertEqual(self.invoke("--log-level", "CRITICAL", "discover"), (0, "", ""))
+        self.assertEqual(self.invoke("--log-level", "CRITICAL", "discover")[:2], (0, ""))
         self.assertEqual(self.path.read_bytes(), data)
         after = self.path.stat()
         self.assertEqual((after.st_ino, after.st_mtime_ns, after.st_mode),

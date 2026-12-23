@@ -125,7 +125,9 @@ def main(argv=None) -> int:
     config = load_app_config(args.root, initialize=True)
     if config.warning:
         print(f"dotport: warning: {config.warning}", file=sys.stderr)
-    with console_logging(args.log_level if args.log_level is not None else config.log_level):
+    with console_logging(args.log_level if args.log_level is not None else config.log_level,
+                         root=args.root, file_logging=config.file_logging,
+                         max_bytes=config.max_bytes, backup_count=config.backup_count):
         _LOG.info("DotPort started: %s", args.command)
         try:
             return _run(args)

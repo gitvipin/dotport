@@ -8,8 +8,8 @@ through an in-memory Pali `ConfigManager`. If the file is missing, normal
 CLI startup writes the defaults through Pali and publishes the complete
 file without replacing another writer's file. The standalone loader does
 not initialize unless requested. The CLI reports warnings on stderr and
-passes the effective level to the existing console logging session, which
-also covers the loopback UI.
+passes the effective logging preferences to a session that also covers the
+loopback UI.
 
 ## File operations
 
@@ -26,8 +26,31 @@ The HTTP server binds to IPv4 loopback only. It checks the exact Host on every r
 ZIPs carry one `dotport.json` entry. The archive module bounds physical and uncompressed sizes, validates the member and compression type, and reads the entry without extraction. The same manifest parser and transfer workflows are used for CLI ZIPs, legacy directory manifests and browser uploads. Catalog IDs are the only inputs to target resolution. Review revisions (including link bindings), approved paths, and incoming digests are local plan data, not portable metadata. Apply rechecks the plan before writing and uses the same guarded save path as the editor. Each selected file reports its own outcome; an import is not a transaction.
 
 See the [migration guide](MIGRATION.md) for the format and the [privacy guide](PRIVACY.md) for security boundaries.
-The CLI configures the named `dotport` logger through Pali for the lifetime of
-each command, including the foreground HTTP server. Child loggers share that
-stderr handler. Imports do not configure handlers. Diagnostic records use
-operational metadata, not request data, configuration content, or raw
-exceptions; existing command and HTTP responses remain separate.
+
+## Application logging
+
+The CLI uses Pali's `setup_logging` and `cleanup_logging` on the named
+`dotport` logger for each command, including the foreground HTTP server.
+Child loggers share its stderr and optional timestamped file handlers.
+Pali owns append, rollover, retention, and handler teardown. Diagnostic
+records use operational metadata, not request data, configuration content,
+or raw exceptions. File write errors report a generic stderr warning rather
+than the logging handler's default traceback and record dump.
+
+On Linux, DotPort opens the root and application directory without following
+symlinks and checks the application directory's owner and `0700` mode.
+It holds a nonblocking `flock` on an owner-only regular lock file until
+Pali's handlers are closed. The lock inode is never unlinked by DotPort;
+process exit releases the lock without stale-file recovery.
+
+DotPort passes an anchored `/proc/self/fd` directory path to Pali so directory
+replacements do not redirect rollover. Under the lock it checks the active
+and numbered destinations for type, owner, link count, mode, and a DotPort
+record prefix in nonempty files. The log names are reserved; the prefix is
+not proof of provenance against another process running as the same user.
+Pali's path-based API still follows the final component and cannot secure
+file creation itself. DotPort trusts the verified private directory, does
+not defend against privileged or same-user interference within it, and
+allows replacement files to inherit ordinary creation modes such as `0644`
+under a `022` umask. The console remains available on contention, unsupported
+platforms or filesystems, and unsafe destinations.

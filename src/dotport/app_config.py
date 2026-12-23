@@ -12,10 +12,12 @@ from uuid import uuid4
 
 from pali import ConfigManager, Parameter
 
-from .app_logging import LOG_LEVELS
+from .app_logging import LOG_LEVELS, _DIRECTORY, open_root
 
 DEFAULT_LOG_LEVEL = "INFO"
-_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+DEFAULT_MAX_BYTES = 1048576
+DEFAULT_BACKUP_COUNT = 3
+_MAX_BACKUP_COUNT = 1000
 _FILENAME = "config.ini"
 
 
@@ -31,17 +33,16 @@ class _InitializationError(OSError):
 class AppConfig:
     log_level: str = DEFAULT_LOG_LEVEL
     warning: str | None = None
+    file_logging: bool = True
+    max_bytes: int = DEFAULT_MAX_BYTES
+    backup_count: int = DEFAULT_BACKUP_COUNT
 
 
 def _load_from_root(manager, root, initialize):
     # Anchor each lookup to an open directory so a replaced path can't
     # redirect the read. In particular, don't resolve symlinks in advance.
     with ExitStack() as stack:
-        directory = os.open(root.anchor, _DIRECTORY)
-        stack.callback(os.close, directory)
-        for part in root.parts[1:]:
-            directory = os.open(part, _DIRECTORY, dir_fd=directory)
-            stack.callback(os.close, directory)
+        directory = open_root(stack, root)
 
         try:
             config_dir = os.open(".dotport", _DIRECTORY, dir_fd=directory)
@@ -95,7 +96,12 @@ def _publish_defaults(directory):
         raise _UnsafeConfig("cannot initialize in a directory not owned by this user or writable by others")
 
     defaults = ConfigManager(required=False, param_vals={})
-    defaults["logging"] = {"level": DEFAULT_LOG_LEVEL}
+    defaults["logging"] = {
+        "level": DEFAULT_LOG_LEVEL,
+        "file_logging": "true",
+        "max_bytes": str(DEFAULT_MAX_BYTES),
+        "backup_count": str(DEFAULT_BACKUP_COUNT),
+    }
     staging = f".config-{uuid4().hex}.tmp"
     fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
@@ -114,6 +120,9 @@ def load_app_config(root: Path | str | None = None, *, initialize: bool = False)
     """Return effective preferences, optionally creating the default INI if absent."""
     manager = ConfigManager(required=False, param_vals={
         "level": Parameter("level", DEFAULT_LOG_LEVEL, str),
+        "file_logging": Parameter("file_logging", True, bool),
+        "max_bytes": Parameter("max_bytes", DEFAULT_MAX_BYTES, int),
+        "backup_count": Parameter("backup_count", DEFAULT_BACKUP_COUNT, int),
     })
     manager.optionxform = str.lower  # ConfigParser's standard option casing.
     try:
@@ -144,14 +153,37 @@ def load_app_config(root: Path | str | None = None, *, initialize: bool = False)
     # level into the section: that would mask a level inherited from DEFAULT.
     if not manager.has_section("logging"):
         manager.add_section("logging")
-    try:
-        level = manager.get_param("level", section="logging").upper()
-    except ConfigParserError as exc:
-        return _fallback(f"invalid [logging] level interpolation ({type(exc).__name__})")
-    if level not in LOG_LEVELS:
-        return _fallback(f"[logging] level must be one of {', '.join(LOG_LEVELS)}")
-    return AppConfig(log_level=level)
+    warnings = []
+
+    def read(name, default, validate, expected):
+        try:
+            value = manager.get_param(name, section="logging")
+        except ConfigParserError as exc:
+            warnings.append(f"invalid [logging] {name} interpolation ({type(exc).__name__})")
+        except ValueError:
+            warnings.append(f"[logging] {name} must be {expected}")
+        else:
+            if validate(value):
+                return value
+            warnings.append(f"[logging] {name} must be {expected}")
+        fallback = "using console only" if name == "file_logging" else f"using default {default}"
+        warnings[-1] += f"; {fallback}"
+        return default
+
+    level = read("level", DEFAULT_LOG_LEVEL, lambda value: value.upper() in LOG_LEVELS,
+                 f"one of {', '.join(LOG_LEVELS)}").upper()
+    enabled = read("file_logging", False, lambda value: isinstance(value, bool), "a boolean")
+    max_bytes = read("max_bytes", DEFAULT_MAX_BYTES, lambda value: value > 0, "a positive integer")
+    backup_count = read("backup_count", DEFAULT_BACKUP_COUNT,
+                        lambda value: 1 <= value <= _MAX_BACKUP_COUNT,
+                        f"an integer from 1 to {_MAX_BACKUP_COUNT}")
+    warning = f".dotport/config.ini: {'; '.join(warnings)}" if warnings else None
+    return AppConfig(log_level=level, warning=warning, file_logging=enabled,
+                     max_bytes=max_bytes, backup_count=backup_count)
 
 
 def _fallback(reason):
-    return AppConfig(warning=f".dotport/config.ini: {reason}; using default {DEFAULT_LOG_LEVEL}")
+    return AppConfig(
+        warning=f".dotport/config.ini: {reason}; using default {DEFAULT_LOG_LEVEL} and console only",
+        file_logging=False,
+    )
