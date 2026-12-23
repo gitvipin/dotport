@@ -16,7 +16,7 @@ from unittest.mock import patch
 from dotport.app_config import AppConfig, load_app_config
 from dotport.cli import main
 _DEFAULT_INI = (b"[logging]\nlevel = INFO\nfile_logging = true\n"
-                b"max_bytes = 1048576\nbackup_count = 3\n\n")
+                b"max_bytes = 1048576\nbackup_count = 3\n\n[ui]\ntheme = light\n\n")
 
 
 class AppConfigTests(unittest.TestCase):
@@ -44,6 +44,24 @@ class AppConfigTests(unittest.TestCase):
         self.assertEqual(list(self.path.parent.iterdir()), [])
         self.write(b"[logging]\n")
         self.assertEqual(load_app_config(self.root), AppConfig("INFO"))
+
+    def test_theme_validation_preserves_existing_ini(self):
+        for setting, theme, warns in [
+            (b"", "light", False),
+            (b"[ui]\ntheme = dark\n", "dark", False),
+            (b"[ui]\ntheme = unexpected\n", "light", True),
+            (b"[ui]\ntheme = %(missing)s\n", "light", True),
+        ]:
+            with self.subTest(setting=setting):
+                data = b"[logging]\nlevel = DEBUG\n" + setting
+                self.write(data)
+                config = load_app_config(self.root, initialize=True)
+                self.assertEqual(config.theme, theme)
+                self.assertEqual(config.log_level, "DEBUG")
+                self.assertEqual(bool(config.warning), warns)
+                if warns:
+                    self.assertIn("using default light", config.warning)
+                self.assertEqual(self.path.read_bytes(), data)
 
     def test_supported_levels(self):
         for level in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):

@@ -4,7 +4,8 @@ const panel = document.querySelector("#panel");
 const navigation = document.querySelector("#navigation");
 const message = document.querySelector("#message");
 let status;
-let page = "Overview";
+let page = "Configurations";
+let transferView = "Export";
 let generation = 0;
 const drafts = new Set();
 
@@ -13,6 +14,30 @@ function element(tag, content, className) {
   if (content !== undefined) node.textContent = content;
   if (className) node.className = className;
   return node;
+}
+
+const iconPaths = {
+  Configurations: "M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4",
+  Backups: "M3 12a9 9 0 1 0 3-7M3 4v6h6m3-3v5l3 2",
+  Transfer: "M3 8h17l-4-4m5 12H4l4 4",
+  Settings: "M4 7h16M4 17h16M8 4v6m8 4v6",
+  Help: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3h.01",
+  Shell: "M3 5h18v14H3zM7 9l3 3-3 3m6 0h4",
+  "Development tools": "m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18",
+  Editors: "M3 4h18v16H3zM3 8h18m-13 4h8m-8 4h5",
+  "AI tools": "M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z",
+};
+
+function icon(name) {
+  const namespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(namespace, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("icon");
+  const path = document.createElementNS(namespace, "path");
+  path.setAttribute("d", iconPaths[name]);
+  svg.append(path);
+  return svg;
 }
 
 function notice(content, error = false) {
@@ -62,7 +87,8 @@ function button(label, action, primary = false) {
 }
 
 function heading(title, detail) {
-  panel.append(element("h1", title), element("p", detail));
+  const titleNode = element(page === "Transfer" && title !== "Transfer" ? "h2" : "h1", title);
+  panel.append(titleNode, element("p", detail));
 }
 
 function card(title) {
@@ -172,7 +198,7 @@ async function configuration(item, node, currentGeneration, updateListing, curre
 }
 
 function configurationBrowser(currentGeneration) {
-  heading("Developer environment", "View, edit and back up your local tool preferences.");
+  heading("Configurations", "Find and edit your local tool settings.");
   const searchLabel = element("label", "Search configurations");
   const search = element("input", undefined, "catalog-search");
   search.type = "search";
@@ -198,7 +224,9 @@ function configurationBrowser(currentGeneration) {
     const section = element("details", undefined, "card catalog-category");
     const summary = element("summary");
     const count = element("span", undefined, "catalog-count");
-    summary.append(element("h2", category), count);
+    const description = element("div", undefined, "category-description");
+    description.append(element("h2", category), element("span", [...tools.keys()].join(" · "), "category-tools"));
+    summary.append(icon(category), description, count);
     section.append(summary);
     results.append(section);
 
@@ -288,6 +316,7 @@ async function history(currentGeneration) {
         if (!confirm(`Restore ${item.label}${destination} from this backup?`)) return;
         const result = await api("/api/restore", {id: item.id, backup: record.id,
           approved_destination: record.destination || undefined});
+        if (generation !== currentGeneration) return;
         await refresh();
         saved(result, "Restored");
       }));
@@ -511,46 +540,104 @@ function importPage() {
   panel.append(drop, preview);
 }
 
+async function settings(currentGeneration) {
+  heading("Settings", "Application preferences for this workspace.");
+  const logs = await api("/api/settings");
+  if (generation !== currentGeneration) return;
+  const stateDir = `${status.root.replace(/\/$/, "")}/.dotport`;
+  const rows = [
+    ["Application version", `v${status.version}`],
+    ["Configuration root", status.root],
+    ["Application configuration", `${stateDir}/config.ini`],
+    ["Application theme", document.documentElement.dataset.theme],
+    ["Log location", `${stateDir}/dotport.log`],
+    ["Log level", logs.log_level],
+    ["File logging preference", logs.file_logging ? "Enabled" : "Disabled"],
+    ["Log rotation", `${logs.max_bytes} bytes per file · ${logs.backup_count} rotated files`],
+  ];
+  const preferences = element("dl", undefined, "card preferences");
+  for (const [label, value] of rows) {
+    const row = element("div");
+    const description = element("dd");
+    description.append(element("code", value));
+    row.append(element("dt", label), description);
+    preferences.append(row);
+  }
+  panel.append(preferences, element("p", "Edit config.ini and restart DotPort to apply changes. Use dotport --root PATH ui to manage a different directory."));
+}
+
+function helpPage() {
+  heading("Help", "Using DotPort on this machine.");
+  const topics = [
+    ["Install and upgrade", "Use pipx install dotport to install, then pipx upgrade dotport to upgrade. For a pip installation, use python -m pip install --upgrade dotport in your environment."],
+    ["Start the UI", "Run dotport ui and open the exact loopback URL printed in your terminal. Use dotport ui --open to launch the browser, or Ctrl+C to stop the server."],
+    ["Find and edit configurations", "Search by category, tool, name or path. Expand a category and open an individual file. Saving a change backs up the previous contents. If the file changed on disk, copy your draft before refreshing, then reconcile the changes before saving."],
+    ["Backups and restoration", "Use Back up on-disk file in an editor to create a manual backup. In Backups, select Restore to recover earlier contents or Undo creation to remove a file created by DotPort. Confirm the target before proceeding."],
+    ["Export and import", "In Transfer → Export, select files, review their contents and download the ZIP. Exports are not encrypted. In Transfer → Import, open a DotPort ZIP or legacy JSON manifest, preview the plan, and apply selected changes. Replaced files are backed up."],
+    ["Application configuration and themes", "Settings shows the path to config.ini. Set theme = light or theme = dark in the [ui] section and restart DotPort. Existing files without the setting and invalid values use light."],
+    ["Logging", "Settings shows the log path and preferences. The [logging] section controls level, file_logging, max_bytes and backup_count. If file logging is disabled or unavailable, use console diagnostics."],
+    ["Troubleshooting", "If the page cannot connect, check that the server is still running and use its exact URL. Run dotport doctor to inspect supported paths. If a link is broken, fix it outside DotPort and refresh."],
+  ];
+  const topicsCard = element("div", undefined, "card help-topics");
+  for (const [title, detail] of topics) {
+    const topic = element("section");
+    topic.append(element("h2", title), element("p", detail));
+    topicsCard.append(topic);
+  }
+  panel.append(topicsCard);
+}
+
+function transferPage() {
+  heading("Transfer", "Move selected configurations between machines.");
+  const views = element("nav", undefined, "transfer-nav");
+  views.setAttribute("aria-label", "Transfer views");
+  for (const name of ["Export", "Import"]) {
+    const view = button(name, async () => {
+      if (transferView === name) return;
+      transferView = name;
+      await render();
+      panel.querySelector('.transfer-nav [aria-current="page"]').focus();
+    });
+    if (transferView === name) view.setAttribute("aria-current", "page");
+    views.append(view);
+  }
+  panel.append(views);
+  if (transferView === "Export") exportPage();
+  else importPage();
+}
+
 async function render() {
   const current = ++generation;
+  drafts.clear();
   panel.replaceChildren();
-  document.querySelector("#breadcrumb").textContent = `Workspace / ${page}`;
   navigation.replaceChildren();
-  for (const name of ["Overview", "Export", "Import", "Backups", "Utilities", "Settings"]) {
+  for (const name of ["Configurations", "Backups", "Transfer", "Settings", "Help"]) {
     const tab = button(name, async () => {
-      if (name === page || !discard()) return;
+      if (name === page || !confirmDiscard()) return;
       page = name;
       await render();
+      if (page === name) panel.focus();
     });
+    tab.prepend(icon(name));
     if (name === page) tab.setAttribute("aria-current", "page");
     navigation.append(tab);
   }
-  if (page === "Overview") {
-    configurationBrowser(current);
-  } else if (page === "Backups") {
-    await history(current);
-  } else if (page === "Export") {
-    exportPage();
-  } else if (page === "Import") {
-    importPage();
-  } else if (page === "Utilities") {
-    heading("Utilities", "Use the CLI for environment diagnostics.");
-    panel.append(element("code", "dotport doctor"));
-  } else if (page === "Settings") {
-    heading("Workspace settings", `DotPort ${status.version} · Loopback only`);
-    panel.append(element("p", "Configuration root"), element("code", status.root));
-    panel.append(element("p", "To manage a different directory, restart DotPort with --root before ui."));
-  }
+  if (page === "Configurations") configurationBrowser(current);
+  else if (page === "Backups") await history(current);
+  else if (page === "Transfer") transferPage();
+  else if (page === "Settings") await settings(current);
+  else helpPage();
 }
 
-function discard() {
-  if (drafts.size && !confirm("Discard unsaved edits?")) return false;
-  drafts.clear();
-  return true;
+function confirmDiscard() {
+  return !drafts.size || confirm("Discard unsaved configuration edits?");
 }
 
-async function refresh() {
-  status = await api("/api/status");
+async function refresh({confirmDrafts = false} = {}) {
+  const current = generation;
+  const next = await api("/api/status");
+  if (current !== generation || (confirmDrafts && !confirmDiscard())) return;
+  status = next;
   await render();
 }
 
@@ -561,7 +648,6 @@ window.addEventListener("beforeunload", event => {
   }
 });
 document.querySelector("#refresh").addEventListener("click", async () => {
-  if (!discard()) return;
-  try { await refresh(); } catch (error) { notice(error.message, true); }
+  try { await refresh({confirmDrafts: true}); } catch (error) { notice(error.message, true); }
 });
 refresh().catch(error => notice(error.message, true));

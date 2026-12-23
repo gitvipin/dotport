@@ -130,12 +130,12 @@ def main(argv=None) -> int:
                          max_bytes=config.max_bytes, backup_count=config.backup_count):
         _LOG.info("DotPort started: %s", args.command)
         try:
-            return _run(args)
+            return _run(args, config)
         finally:
             _LOG.info("DotPort stopped: %s", args.command)
 
 
-def _run(args):
+def _run(args, config):
     command = args.command
     try:
         store = ConfigStore(args.root)
@@ -207,7 +207,7 @@ def _run(args):
             if not 0 <= args.port <= 65535:
                 raise ConfigError("Port must be between 0 and 65535")
             from .server import serve
-            serve(store, args.port, args.open)
+            serve(store, args.port, args.open, config=config, log_level=args.log_level)
         else:
             key = args.id
             approved = args.approve_destination

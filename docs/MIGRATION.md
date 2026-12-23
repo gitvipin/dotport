@@ -1,6 +1,6 @@
 # Migration and ZIP format
 
-On the old machine, open the local UI and select files in **Export**. Category toggles select available files, not missing, unsupported or unapproved files. Review the selected contents and download the ZIP. After copying it to the new machine, use **Import** to open it and preview the catalog path, current status and proposed action for each entry. Select the changes you want and confirm. A stale preview must be regenerated.
+On the old machine, open the local UI and select files in **Transfer → Export**. Category toggles select available files, not missing, unsupported or unapproved files. Review the selected contents and download the ZIP. After copying it to the new machine, use **Transfer → Import** to open it and preview the catalog path, current status and proposed action for each entry. Select the changes you want and confirm. A stale preview must be regenerated.
 
 CLI:
 

@@ -1,6 +1,7 @@
-"""M03 browser acceptance using Playwright (development-only dependency)."""
+"""M04 browser acceptance using Playwright (development-only dependency)."""
 
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
@@ -10,20 +11,53 @@ from threading import Thread
 from playwright.sync_api import expect, sync_playwright
 
 from dotport import ConfigStore
+from dotport.app_config import load_app_config
 from dotport.catalog import targets
 from dotport.server import DotPortServer
+from dotport.version import __version__
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tests"))
 from qa_fixtures import CONTENTS, populate
 
 
-def check_browser(page, url, root, out):
+NAV_ITEMS = ["Configurations", "Backups", "Transfer", "Settings", "Help"]
+
+
+def monitor(page, url):
     errors, external = [], []
+    def console_error(message):
+        if message.type == "error":
+            errors.append((message.location["url"], message.text))
+
+    page.on("console", console_error)
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("request", lambda request: external.append(request.url)
-            if not request.url.startswith(url + "/") else None)
-    page.goto(url)
+            if not request.url.startswith(url + "/") and not request.url.startswith("blob:") else None)
+    return errors, external
+
+
+def check_browser(page, url, root, out):
+    errors, external = monitor(page, url)
+    page.emulate_media(color_scheme="dark")
+    response = page.goto(url)
+    assert '<html lang="en" data-theme="light">' in response.text()
+    expect(page.locator("html")).to_have_css("color-scheme", "light")
+    expect(page.get_by_text(f"v{__version__}", exact=True)).to_be_visible()
+    expect(page.get_by_text("Your environment. Everywhere.", exact=True)).to_be_visible()
+    nav = page.get_by_role("navigation", name="Primary")
+    expect(nav.get_by_role("button")).to_have_text(NAV_ITEMS)
+
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("link", name="Skip to content")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(nav.get_by_role("button", name="Configurations")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(nav.get_by_role("button", name="Backups")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", name="Backups", exact=True)).to_be_visible()
+    expect(page.locator("#panel")).to_be_focused()
+    nav.get_by_role("button", name="Configurations").click()
     search = page.get_by_role("searchbox", name="Search configurations")
     categories = page.locator(".catalog-category")
     expect(categories.locator("h2")).to_have_text(
@@ -31,9 +65,13 @@ def check_browser(page, url, root, out):
     expect(page.locator(".catalog-category[open]")).to_have_count(0)
 
     def shot(name):
-        page.screenshot(path=out / f"{name}.png", animations="disabled")
+        page.screenshot(path=out / f"{name}.png", animations="disabled", full_page=True)
 
-    shot("01-categories")
+    expect(categories.locator(".category-tools")).to_have_text(
+        ["Aliases · Bash", "Git · Vim · Screen", "VS Code", "Codex · Claude Code"])
+    expect(categories.locator(".catalog-count")).to_have_text(
+        ["4 of 4 files found", "4 of 6 files found", "2 of 2 files found", "2 of 2 files found"])
+    shot("01-light-configurations")
     development = categories.filter(has=page.get_by_role("heading", name="Development tools"))
     development.locator(":scope > summary").click()
     expect(development.locator("h3")).to_have_text(["Git", "Vim", "Screen"])
@@ -82,6 +120,13 @@ def check_browser(page, url, root, out):
     search.fill("aliases")
     search.fill("Git XDG preferences")
     expect(editor).to_have_value("[core]\n editor = vim\n")
+    def dismiss_draft(dialog):
+        assert "Discard unsaved" in dialog.message
+        dialog.dismiss()
+
+    page.once("dialog", dismiss_draft)
+    nav.get_by_role("button", name="Settings").click()
+    expect(editor).to_have_value("[core]\n editor = vim\n")
     row.get_by_role("button", name="Save", exact=True).click()
     expect(page.locator("#message")).to_contain_text("Saved. Backup:")
     assert (root / catalog["git-xdg"].path).read_text() == "[core]\n editor = vim\n"
@@ -91,6 +136,8 @@ def check_browser(page, url, root, out):
     row.get_by_role("button", name="Save", exact=True).click()
     expect(page.locator("#message")).to_contain_text("changed")
     assert (root / catalog["git-xdg"].path).read_text() == "# external update\n"
+    # Chromium reports the intentionally rejected stale save as a resource error.
+    errors.remove((url + "/api/save", "Failed to load resource: the server responded with a status of 400 (Bad Request)"))
     editor.fill("[core]\n editor = vim\n")
 
     search.fill("Local Git overrides")
@@ -110,12 +157,99 @@ def check_browser(page, url, root, out):
 
     search.fill("")
     expect(development).to_have_js_property("open", True)
-    page.set_viewport_size({"width": 390, "height": 844})
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    nav.get_by_role("button", name="Backups").click()
+    expect(page.get_by_role("button", name="Restore", exact=True)).to_be_visible()
+    shot("06-backups")
+
+    nav.get_by_role("button", name="Transfer").click()
+    transfer = page.get_by_role("navigation", name="Transfer views")
+    expect(transfer.get_by_role("button")).to_have_text(["Export", "Import"])
+    expect(transfer.get_by_role("button", name="Export")).to_have_attribute("aria-current", "page")
+    expect(page.get_by_role("heading", name="Export environment")).to_be_visible()
+    shot("07-transfer-export")
+    page.get_by_role("checkbox", name="Shared aliases (alias) · present", exact=True).check()
+    page.get_by_role("button", name="Review selected files").click()
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download ZIP").click()
+    bundle = download.value.path().read_bytes()
+    (root / catalog["alias"].path).write_text("# local change before import\n")
+    transfer.get_by_role("button", name="Import").click()
+    expect(transfer.get_by_role("button", name="Import")).to_have_attribute("aria-current", "page")
+    page.get_by_label("DotPort archive or JSON manifest").set_input_files(
+        {"name": "fixture.zip", "mimeType": "application/zip", "buffer": bundle})
+    page.get_by_role("button", name="Preview import").click()
+    expect(page.get_by_role("cell", name="replace", exact=True)).to_be_visible()
+    shot("08-transfer-import")
+    page.get_by_role("checkbox", name="alias", exact=True).check()
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Apply selected configurations").click()
+    expect(page.get_by_text("Selected configurations applied.")).to_be_visible()
+    assert (root / catalog["alias"].path).read_bytes() == CONTENTS["alias"].encode()
+
+    nav.get_by_role("button", name="Settings").click()
+    expect(page.get_by_text(str(root / ".dotport/config.ini"), exact=True)).to_be_visible()
+    expect(page.get_by_text(str(root / ".dotport/dotport.log"), exact=True)).to_be_visible()
+    expect(page.get_by_text("light", exact=True)).to_be_visible()
+    expect(page.get_by_text("DEBUG", exact=True)).to_be_visible()
+    shot("09-settings")
+
+    nav.get_by_role("button", name="Help").click()
+    expect(page.locator(".help-topics h2")).to_have_text([
+        "Install and upgrade", "Start the UI", "Find and edit configurations",
+        "Backups and restoration", "Export and import", "Application configuration and themes",
+        "Logging", "Troubleshooting"])
+    shot("10-help")
+
+    for width in (320, 390):
+        page.set_viewport_size({"width": width, "height": 844})
+        for name in NAV_ITEMS:
+            nav.get_by_role("button", name=name, exact=True).click()
+            expect(page.get_by_role("heading", name=name, exact=True)).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, name)
+        nav.get_by_role("button", name="Configurations").click()
+        expect(page.get_by_text(f"v{__version__}", exact=True)).to_be_visible()
+        expect(page.get_by_text("Your environment. Everywhere.", exact=True)).to_be_visible()
+    shot("11-mobile-configurations")
     assert not errors, errors
     assert not external, external
-    print("PASS: categories and unique tools, search, file viewing and editing, "
-          "draft retention, stale write protection, missing and unsupported files, mobile layout")
+    print("PASS: branding, navigation, keyboard, catalog, drafts, revision checks, backups, "
+          "ZIP export and import, Settings, Help, 320/390px layouts, no console errors or external requests")
+
+
+@contextmanager
+def running_server(root):
+    with DotPortServer(ConfigStore(root), 0) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server.origin
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def check_theme(browser, root, ini, data, expected, out):
+    ini.write_bytes(data)
+    config = load_app_config(root, initialize=True)
+    assert config.theme == expected
+    if expected == "light":
+        assert "using default light" in config.warning
+    with running_server(root) as url, browser.new_context(viewport={"width": 1440, "height": 900}) as context:
+        page = context.new_page()
+        errors, external = monitor(page, url)
+        page.emulate_media(color_scheme="light")
+        response = page.goto(url)
+        assert f'<html lang="en" data-theme="{expected}">' in response.text()
+        expect(page.locator("html")).to_have_css("color-scheme", expected)
+        expect(page.locator(".catalog-category")).to_have_count(4)
+        if expected == "dark":
+            page.screenshot(path=out / "12-dark-configurations.png", animations="disabled")
+        page.get_by_role("button", name="Settings", exact=True).click()
+        expect(page.get_by_text(expected, exact=True)).to_be_visible()
+        assert not errors, errors
+        assert not external, external
+    assert ini.read_bytes() == data
+    print(f"PASS: {expected} theme applied in initial HTML and Settings; existing INI preserved")
 
 
 def main():
@@ -141,18 +275,20 @@ def main():
             "XDG_CONFIG_HOME": str(browser_home / ".config"),
             "XDG_CACHE_HOME": str(browser_home / ".cache"),
         })
-        with DotPortServer(ConfigStore(root), 0) as server:
-            worker = Thread(target=server.serve_forever, daemon=True)
-            worker.start()
-            try:
-                context = browser.new_context(viewport={"width": 1440, "height": 900})
+        ini = root / ".dotport" / "config.ini"
+        ini.parent.mkdir(mode=0o700)
+        legacy = b"[logging]\nlevel = DEBUG\n"
+        ini.write_bytes(legacy)
+        try:
+            with running_server(root) as url, browser.new_context(viewport={"width": 1440, "height": 900}) as context:
                 page = context.new_page()
                 page.set_default_timeout(5000)
-                check_browser(page, server.origin, root, out)
-            finally:
-                browser.close()
-                server.shutdown()
-                worker.join()
+                check_browser(page, url, root, out)
+            assert ini.read_bytes() == legacy
+            check_theme(browser, root, ini, legacy + b"[ui]\ntheme = dark\n", "dark", out)
+            check_theme(browser, root, ini, legacy + b"[ui]\ntheme = invalid\n", "light", out)
+        finally:
+            browser.close()
 
 
 if __name__ == "__main__":

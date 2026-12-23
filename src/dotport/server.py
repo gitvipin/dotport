@@ -12,6 +12,7 @@ import webbrowser
 
 from pali import getLogger
 
+from .app_config import load_app_config
 from .app_logging import log_failure
 from .config import ConfigError
 from .version import __version__
@@ -36,6 +37,7 @@ _ASSETS = {
     "/": ("index.html", "text/html"),
     "/style.css": ("style.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
 }
 
 
@@ -83,13 +85,23 @@ class _Handler(BaseHTTPRequestHandler):
             route = urlsplit(self.path).path
             if route in _ASSETS:
                 resource, media = _ASSETS[route]
-                self._send(200, files("dotport").joinpath("static", resource).read_bytes(), media)
+                data = files("dotport").joinpath("static", resource).read_bytes()
+                if route == "/":
+                    data = data.replace(b"{{theme}}", self.server.config.theme.encode("ascii"))
+                    data = data.replace(b"{{version}}", __version__.encode("ascii"))
+                self._send(200, data, media)
             elif route == "/api/status":
                 targets = flow.inventory(self.server.store)
                 for item in targets:
                     item["browser_category"], item["tool"] = _BROWSER_GROUPS[item["category"]]
                 self._json(200, {"root": str(self.server.store.root), "version": __version__,
                                  "targets": targets, "csrf": self.server.token})
+            elif route == "/api/settings":
+                config = self.server.config
+                self._json(200, {"log_level": self.server.log_level,
+                                 "file_logging": config.file_logging,
+                                 "max_bytes": config.max_bytes,
+                                 "backup_count": config.backup_count})
             elif route == "/api/backups":
                 supported = {item.path for item in flow.CATALOG.values()}
                 backups = [item for item in self.server.store.backups()
@@ -190,7 +202,9 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class DotPortServer(ThreadingHTTPServer):
-    def __init__(self, store, port=8765):
+    def __init__(self, store, port=8765, *, config=None, log_level=None):
+        self.config = config if config is not None else load_app_config(store.root)
+        self.log_level = log_level if log_level is not None else self.config.log_level
         super().__init__(("127.0.0.1", port), _Handler)
         self.store = store
         self.authority = f"127.0.0.1:{self.server_address[1]}"
@@ -201,8 +215,8 @@ class DotPortServer(ThreadingHTTPServer):
         log_failure(_LOG, logging.ERROR, "HTTP request", sys.exc_info()[1])
 
 
-def serve(store, port, open_browser=False):
-    with DotPortServer(store, port) as server:
+def serve(store, port, open_browser=False, *, config=None, log_level=None):
+    with DotPortServer(store, port, config=config, log_level=log_level) as server:
         _LOG.info("Loopback HTTP server listening on port %d", server.server_address[1])
         print(f"DotPort is running at {server.origin} (Ctrl+C to stop)", flush=True)
         try:

@@ -13,6 +13,9 @@ level = INFO
 file_logging = true
 max_bytes = 1048576
 backup_count = 3
+
+[ui]
+theme = light
 ```
 
 Choose `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case insensitive).
@@ -39,6 +42,13 @@ file without hard links. To initialize the file, the `.dotport` directory
 must be owned by the invoking user and not writable by group or others.
 DotPort never replaces or repairs an existing file, and CLI overrides are
 not saved. These preferences are separate from the developer settings below.
+
+### Application theme
+
+Set `theme = light` or `theme = dark` in the `[ui]` section and restart
+`dotport ui`. The current theme is shown in **Settings**. Missing settings
+use light; invalid values warn on stderr and also use light. DotPort does
+not rewrite existing INI files. The editor follows the application theme.
 
 ### Persistent diagnostics
 
@@ -67,7 +77,7 @@ bits. macOS and unsupported environments use console diagnostics only.
 
 Paths are relative to the selected root (usually your home). Files can be missing and developer tools do not need to be installed. DotPort manages whole UTF-8 text files without parsing or reformatting tool syntax.
 
-In **Overview**, expand a category and open a file under its tool. Files found
+In **Configurations**, expand a category and open a file under its tool. Files found
 on disk appear first within a tool; missing and unsupported paths remain listed.
 Search by category, tool, file name or path. Matching files stay under their
 category and tool. Opening a missing file does not create it.
