@@ -2,8 +2,10 @@
 
 ## DotPort application preferences
 
-To set DotPort's console logging level, create the `~/.dotport` directory if
-needed and create or edit `~/.dotport/config.ini` as UTF-8 text in your editor:
+On the first normal command, DotPort creates `~/.dotport/config.ini` and
+its parent directory if they are missing. Installation, module imports,
+`--help`, and `--version` do not initialize preferences. To change the
+default console logging level, edit the UTF-8 INI file in your editor:
 
 ```ini
 [logging]
@@ -13,14 +15,18 @@ level = INFO
 Choose `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case insensitive).
 The INI follows standard ConfigParser rules, including inheritance from
 `[DEFAULT]`. An explicit `--log-level` (including `--log-level INFO`) takes
-precedence over a valid configured level. With no file or setting, DotPort
-uses `INFO`. Invalid or unreadable configuration produces a warning on stderr
-and falls back to `INFO` unless a CLI override is supplied.
+precedence over a valid configured level. The generated file always contains
+the application default, `INFO`, even if the first command uses a CLI
+override. If initialization fails or the configuration is invalid or
+unreadable, DotPort warns on stderr and uses `INFO` in memory unless a CLI
+override is supplied. A file that omits the setting also uses `INFO`.
 
 With `--root DIRECTORY`, DotPort uses only `DIRECTORY/.dotport/config.ini`
-for application preferences; it does not fall back to the home file. Use a
-path without symlink components and a regular file without hard links.
-DotPort never creates, repairs, or rewrites this file, and CLI overrides are
+for application preferences; it does not fall back to the home file. The
+root must already exist. Use a path without symlink components and a regular
+file without hard links. To initialize the file, the `.dotport` directory
+must be owned by the invoking user and not writable by group or others.
+DotPort never replaces or repairs an existing file, and CLI overrides are
 not saved. These preferences are separate from the developer settings below.
 
 ## Supported developer configurations

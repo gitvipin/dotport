@@ -1,11 +1,15 @@
 """Exercise application preferences using synthetic, isolated roots."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import errno
 from io import StringIO
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
@@ -44,6 +48,87 @@ class AppConfigTests(unittest.TestCase):
             with self.subTest(level=level):
                 self.write(f"[logging]\nlevel = {level.lower()}\n".encode())
                 self.assertEqual(load_app_config(self.root), AppConfig(level))
+
+    def test_first_run_initializes_custom_root_without_persisting_cli_override(self):
+        home = self.root / "home"
+        home.mkdir()
+        with patch.dict(os.environ, {"HOME": str(home)}):
+            self.assertEqual(self.invoke("--log-level", "CRITICAL", "discover"), (0, "", ""))
+        self.assertEqual(list(home.iterdir()), [])
+        self.assertEqual(self.path.read_bytes(), b"[logging]\nlevel = INFO\n\n")
+        self.assertEqual(self.path.parent.stat().st_mode & 0o077, 0)
+        self.assertEqual(self.path.stat().st_mode & 0o077, 0)
+
+    def test_repeated_execution_keeps_initialized_file(self):
+        self.assertEqual(self.invoke("discover")[0], 0)
+        before = self.path.stat()
+        original = self.path.read_bytes()
+        self.assertEqual(self.invoke("discover")[0], 0)
+        after = self.path.stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_concurrent_first_runs_publish_one_complete_file(self):
+        start = Barrier(6)
+        env = dict(os.environ, HOME=str(self.root),
+                   PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+
+        def run():
+            start.wait(timeout=10)
+            return subprocess.run([sys.executable, "-m", "dotport", "--root",
+                                   str(self.root), "discover"],
+                                  cwd=self.root, env=env, capture_output=True, timeout=10)
+
+        with ThreadPoolExecutor(max_workers=6) as workers:
+            for result in workers.map(lambda _: run(), range(6)):
+                self.assertEqual((result.returncode, result.stdout), (0, b""))
+                self.assertNotIn(b"warning", result.stderr)
+                self.assertIn(b"INFO dotport.cli: DotPort started", result.stderr)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertEqual(self.path.read_bytes(), b"[logging]\nlevel = INFO\n\n")
+
+    def test_concurrent_external_creation_takes_precedence(self):
+        original_link = os.link
+        data = b"; preserve a file written during initialization\n[logging]\nlevel = DEBUG\n"
+
+        def publish_after_user_write(*args, **kwargs):
+            self.path.write_bytes(data)
+            return original_link(*args, **kwargs)
+
+        with patch("dotport.app_config.os.link", side_effect=publish_after_user_write):
+            code, out, err = self.invoke("discover")
+        self.assertEqual((code, out), (0, ""))
+        self.assertNotIn("warning", err)
+        self.assertIn("DEBUG dotport.workflows: Inspected", err)
+        self.assertEqual(self.path.read_bytes(), data)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_initialization_failure_warns_and_cleans_up(self):
+        with patch("dotport.app_config.os.link", side_effect=PermissionError(errno.EACCES, "Permission denied")):
+            code, out, err = self.invoke("discover")
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("cannot initialize configuration (Permission denied)", err)
+        self.assertIn("INFO dotport.cli: DotPort started", err)
+        self.assertEqual(list(self.path.parent.iterdir()), [])
+        self.assertEqual(self.invoke("discover")[0], 0)
+        self.assertTrue(self.path.is_file())
+
+    def test_initialization_does_not_create_missing_root_or_follow_links(self):
+        missing = self.root / "missing"
+        self.assertIsNotNone(load_app_config(missing, initialize=True).warning)
+        self.assertFalse(missing.exists())
+        other = self.root / "other"
+        other.mkdir()
+        self.path.parent.symlink_to(other, target_is_directory=True)
+        self.assertIsNotNone(load_app_config(self.root, initialize=True).warning)
+        self.assertEqual(list(other.iterdir()), [])
+        self.path.parent.unlink()
+        self.path.parent.mkdir()
+        self.path.symlink_to(other / "config.ini")
+        self.assertIsNotNone(load_app_config(self.root, initialize=True).warning)
+        self.assertTrue(self.path.is_symlink())
+        self.assertEqual(list(other.iterdir()), [])
 
     def test_ini_semantics(self):
         cases = (

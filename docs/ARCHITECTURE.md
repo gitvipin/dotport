@@ -4,9 +4,12 @@ DotPort is a Python 3.10+ package with Pali 2.0.0 as its only runtime dependency
 
 Application preferences are loaded separately from the catalog and
 `ConfigStore`. After argument parsing, the CLI loads a root-scoped INI
-through an in-memory Pali `ConfigManager`, reports any startup warning on
-stderr, and passes the effective level to the existing console logging
-session. The CLI and loopback UI use that same session.
+through an in-memory Pali `ConfigManager`. If the file is missing, normal
+CLI startup writes the defaults through Pali and publishes the complete
+file without replacing another writer's file. The standalone loader does
+not initialize unless requested. The CLI reports warnings on stderr and
+passes the effective level to the existing console logging session, which
+also covers the loopback UI.
 
 ## File operations
 

@@ -39,9 +39,16 @@ class ConsoleLoggingTests(unittest.TestCase):
             b"INFO dotport.cli: DotPort started: view",
             b"INFO dotport.cli: DotPort stopped: view",
         ])
-        self.assertEqual(list(self.root.iterdir()), [self.root / ".aliases"])
+        self.assertEqual({path.name for path in self.root.iterdir()}, {".aliases", ".dotport"})
 
     def test_level_filtering_and_invalid_level(self):
+        invalid = self.dotport("--log-level", "invalid", "discover")
+        self.assertEqual(invalid.returncode, 2)
+        self.assertEqual(invalid.stdout, b"")
+        self.assertIn(b"invalid choice", invalid.stderr)
+        self.assertNotIn(b"DotPort started", invalid.stderr)
+        self.assertEqual(list(self.root.iterdir()), [])
+
         default = self.dotport("discover")
         debug = self.dotport("--log-level", "debug", "discover")
         quiet = self.dotport("--log-level", "WARNING", "discover")
@@ -51,12 +58,7 @@ class ConsoleLoggingTests(unittest.TestCase):
         self.assertNotIn(b"DEBUG", default.stderr)
         self.assertIn(b"DEBUG dotport.workflows: Inspected", debug.stderr)
         self.assertEqual(quiet.stderr, b"")
-        invalid = self.dotport("--log-level", "invalid", "discover")
-        self.assertEqual(invalid.returncode, 2)
-        self.assertEqual(invalid.stdout, b"")
-        self.assertIn(b"invalid choice", invalid.stderr)
-        self.assertNotIn(b"DotPort started", invalid.stderr)
-        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertEqual(list(self.root.iterdir()), [self.root / ".dotport"])
 
     def test_import_only_does_not_configure_logging_or_create_files(self):
         result = subprocess.run([sys.executable, "-c", """

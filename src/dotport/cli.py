@@ -122,7 +122,7 @@ def _edit(store, key, before, approved):
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
-    config = load_app_config(args.root)
+    config = load_app_config(args.root, initialize=True)
     if config.warning:
         print(f"dotport: warning: {config.warning}", file=sys.stderr)
     with console_logging(args.log_level if args.log_level is not None else config.log_level):

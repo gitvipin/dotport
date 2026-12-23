@@ -1,12 +1,14 @@
-"""Read-only application preferences, separate from managed dotfiles."""
+"""Root-scoped application preferences, separate from managed dotfiles."""
 
 from configparser import Error as ConfigParserError
 from contextlib import ExitStack
 from dataclasses import dataclass
 import errno
+import fcntl
 import os
 from pathlib import Path
 import stat
+from uuid import uuid4
 
 from pali import ConfigManager, Parameter
 
@@ -14,9 +16,14 @@ from .app_logging import LOG_LEVELS
 
 DEFAULT_LOG_LEVEL = "INFO"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_FILENAME = "config.ini"
 
 
 class _UnsafeConfig(ValueError):
+    pass
+
+
+class _InitializationError(OSError):
     pass
 
 
@@ -26,34 +33,85 @@ class AppConfig:
     warning: str | None = None
 
 
-def _read_config(manager, root):
+def _load_from_root(manager, root, initialize):
     # Anchor each lookup to an open directory so a replaced path can't
     # redirect the read. In particular, don't resolve symlinks in advance.
     with ExitStack() as stack:
         directory = os.open(root.anchor, _DIRECTORY)
         stack.callback(os.close, directory)
-        for part in (*root.parts[1:], ".dotport"):
+        for part in root.parts[1:]:
             directory = os.open(part, _DIRECTORY, dir_fd=directory)
             stack.callback(os.close, directory)
 
-        name = "config.ini"
-        entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
-        if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
-            raise _UnsafeConfig("expected a regular configuration file without links")
+        try:
+            config_dir = os.open(".dotport", _DIRECTORY, dir_fd=directory)
+        except FileNotFoundError:
+            if not initialize:
+                return
+            try:
+                try:
+                    os.mkdir(".dotport", mode=0o700, dir_fd=directory)
+                except FileExistsError:
+                    pass  # Another invocation may have created the directory.
+                config_dir = os.open(".dotport", _DIRECTORY, dir_fd=directory)
+            except OSError as exc:
+                raise _InitializationError(exc.errno, exc.strerror) from exc
+        stack.callback(os.close, config_dir)
 
-        def opener(path, flags):
-            return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        # Readers must not mistake an in-progress publication for a hard-linked
+        # user file. The directory lock leaves no separate lock file behind.
+        fcntl.flock(config_dir, fcntl.LOCK_EX if initialize else fcntl.LOCK_SH)
+        try:
+            _read_config(manager, config_dir)
+        except FileNotFoundError:
+            if not initialize:
+                return
+            try:
+                _publish_defaults(config_dir)
+            except OSError as exc:
+                raise _InitializationError(exc.errno, exc.strerror) from exc
+            _read_config(manager, config_dir)
 
-        with open(name, encoding="utf-8", opener=opener) as stream:
-            opened = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
-                    or not os.path.samestat(entry, opened)):
-                raise _UnsafeConfig("configuration file changed while opening")
-            manager.read_file(stream)
+
+def _read_config(manager, directory):
+    entry = os.stat(_FILENAME, dir_fd=directory, follow_symlinks=False)
+    if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+        raise _UnsafeConfig("expected a regular configuration file without links")
+
+    def opener(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+
+    with open(_FILENAME, encoding="utf-8", opener=opener) as stream:
+        opened = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or not os.path.samestat(entry, opened)):
+            raise _UnsafeConfig("configuration file changed while opening")
+        manager.read_file(stream)
 
 
-def load_app_config(root: Path | str | None = None) -> AppConfig:
-    """Return effective preferences and an optional startup diagnostic."""
+def _publish_defaults(directory):
+    info = os.fstat(directory)
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise _UnsafeConfig("cannot initialize in a directory not owned by this user or writable by others")
+
+    defaults = ConfigManager(required=False, param_vals={})
+    defaults["logging"] = {"level": DEFAULT_LOG_LEVEL}
+    staging = f".config-{uuid4().hex}.tmp"
+    fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            defaults.write(stream)
+        try:
+            os.link(staging, _FILENAME, src_dir_fd=directory, dst_dir_fd=directory,
+                    follow_symlinks=False)
+        except FileExistsError:
+            pass  # Never replace a file created by another writer.
+    finally:
+        os.unlink(staging, dir_fd=directory)
+
+
+def load_app_config(root: Path | str | None = None, *, initialize: bool = False) -> AppConfig:
+    """Return effective preferences, optionally creating the default INI if absent."""
     manager = ConfigManager(required=False, param_vals={
         "level": Parameter("level", DEFAULT_LOG_LEVEL, str),
     })
@@ -63,9 +121,12 @@ def load_app_config(root: Path | str | None = None) -> AppConfig:
     except (OSError, RuntimeError, ValueError):
         return _fallback("cannot determine configuration root")
     try:
-        _read_config(manager, directory)
+        _load_from_root(manager, directory, initialize)
     except FileNotFoundError:
-        pass
+        if initialize:
+            return _fallback("cannot initialize or read configuration (path disappeared or root is missing)")
+    except _InitializationError as exc:
+        return _fallback(f"cannot initialize configuration ({exc.strerror or type(exc).__name__})")
     except OSError as exc:
         if exc.errno in (errno.ENOTDIR, errno.ELOOP):
             return _fallback("unsafe path (expected directories without symlinks)")
