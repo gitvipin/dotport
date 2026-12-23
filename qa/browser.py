@@ -1,4 +1,4 @@
-"""M04 browser acceptance using Playwright (development-only dependency)."""
+"""M04E browser acceptance using Playwright (development-only dependency)."""
 
 import argparse
 from contextlib import contextmanager
@@ -41,7 +41,7 @@ def check_browser(page, url, root, out):
     errors, external = monitor(page, url)
     page.emulate_media(color_scheme="dark")
     response = page.goto(url)
-    assert '<html lang="en" data-theme="light">' in response.text()
+    assert 'data-theme="light" data-editor-theme="dark"' in response.text()
     expect(page.locator("html")).to_have_css("color-scheme", "light")
     expect(page.get_by_text(f"v{__version__}", exact=True)).to_be_visible()
     expect(page.get_by_text("Your environment. Everywhere.", exact=True)).to_be_visible()
@@ -78,9 +78,14 @@ def check_browser(page, url, root, out):
     git = development.locator(".catalog-tool").filter(
         has=page.get_by_role("heading", name="Git", exact=True))
     expect(git).to_have_count(1)
-    expect(git.locator("summary .badge")).to_have_text(["present", "present", "missing"])
+    expect(git.locator("summary .badge:visible")).to_have_text(["present", "present"])
+    missing_group = git.locator(".catalog-missing")
+    expect(missing_group).to_have_js_property("open", False)
+    expect(missing_group.locator("summary").first).to_have_text("Missing configurations (1)")
+    expect(git.get_by_text("Local Git overrides", exact=True)).to_be_hidden()
+    expect(git.locator("textarea")).to_have_count(0)
     expect(development.get_by_text("unsupported", exact=True)).to_be_visible()
-    shot("02-development-tools")
+    shot("02-missing-configurations-collapsed")
     search.fill("Git")
     expect(page.locator(".catalog-category:visible")).to_have_count(1)
     expect(page.locator(".catalog-tool:visible")).to_have_count(1)
@@ -115,8 +120,14 @@ def check_browser(page, url, root, out):
     row = git.locator(".catalog-file:visible")
     row.locator("summary").click()
     editor = row.get_by_role("textbox")
+    expect(editor).to_have_css("color-scheme", "dark")
+    expect(editor).to_have_css("caret-color", "rgb(233, 237, 242)")
     editor.fill("[core]\n editor = vim\n")
-    shot("05-individual-edit")
+    shot("05-light-app-dark-editor")
+    page.set_viewport_size({"width": 320, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    expect(editor).to_be_visible()
+    page.set_viewport_size({"width": 1440, "height": 900})
     search.fill("aliases")
     search.fill("Git XDG preferences")
     expect(editor).to_have_value("[core]\n editor = vim\n")
@@ -143,11 +154,24 @@ def check_browser(page, url, root, out):
     search.fill("Local Git overrides")
     missing = page.locator(".catalog-file:visible")
     missing.locator("summary").click()
-    expect(missing.get_by_role("textbox")).to_have_value("")
+    expect(missing.locator("textarea")).to_have_count(0)
     assert not (root / catalog["git-local"].path).exists()
     missing.get_by_role("button", name="Create file").click()
     expect(missing.locator("summary .badge")).to_have_text("present")
+    expect(missing_group).to_be_hidden()
+    expect(missing.get_by_role("textbox")).to_have_value("")
     assert (root / catalog["git-local"].path).read_bytes() == b""
+
+    search.fill("Shared aliases")
+    alias = page.locator(".catalog-file:visible")
+    alias.locator("summary").click()
+    edited_aliases = "alias greet='echo café'  \n\t# 保持\n"
+    alias.get_by_role("textbox").fill(edited_aliases)
+    alias.get_by_role("button", name="Save", exact=True).click()
+    expect(page.locator("#message")).to_contain_text("Saved. Backup:")
+    alias_path = root / catalog["alias"].path
+    assert alias_path.read_bytes() == edited_aliases.replace("\n", "\r\n").encode()
+    alias_path.write_bytes(CONTENTS["alias"].encode())
 
     search.fill("Screen")
     unsupported = page.locator(".catalog-file:visible")
@@ -158,7 +182,7 @@ def check_browser(page, url, root, out):
     search.fill("")
     expect(development).to_have_js_property("open", True)
     nav.get_by_role("button", name="Backups").click()
-    expect(page.get_by_role("button", name="Restore", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Restore", exact=True).first).to_be_visible()
     shot("06-backups")
 
     nav.get_by_role("button", name="Transfer").click()
@@ -228,28 +252,34 @@ def running_server(root):
             worker.join()
 
 
-def check_theme(browser, root, ini, data, expected, out):
+def check_theme(browser, root, ini, data, app_theme, editor_theme, out, *, warns=False):
     ini.write_bytes(data)
     config = load_app_config(root, initialize=True)
-    assert config.theme == expected
-    if expected == "light":
-        assert "using default light" in config.warning
+    assert (config.theme, config.editor_theme) == (app_theme, editor_theme)
+    assert bool(config.warning) == warns
     with running_server(root) as url, browser.new_context(viewport={"width": 1440, "height": 900}) as context:
         page = context.new_page()
         errors, external = monitor(page, url)
         page.emulate_media(color_scheme="light")
         response = page.goto(url)
-        assert f'<html lang="en" data-theme="{expected}">' in response.text()
-        expect(page.locator("html")).to_have_css("color-scheme", expected)
-        expect(page.locator(".catalog-category")).to_have_count(4)
-        if expected == "dark":
-            page.screenshot(path=out / "12-dark-configurations.png", animations="disabled")
+        assert f'data-theme="{app_theme}" data-editor-theme="{editor_theme}"' in response.text()
+        expect(page.locator("html")).to_have_css("color-scheme", app_theme)
+        page.get_by_role("searchbox", name="Search configurations").fill("Git XDG preferences")
+        row = page.locator(".catalog-file:visible")
+        row.locator("summary").click()
+        editor = row.get_by_role("textbox")
+        expect(editor).to_have_css("color-scheme", editor_theme)
+        if app_theme == editor_theme == "light" and not warns:
+            page.screenshot(path=out / "12-light-app-light-editor.png", animations="disabled")
         page.get_by_role("button", name="Settings", exact=True).click()
-        expect(page.get_by_text(expected, exact=True)).to_be_visible()
+        expect(page.locator(".preferences > div").filter(has_text="Application theme")
+               .locator("dd")).to_have_text(app_theme)
+        expect(page.locator(".preferences > div").filter(has_text="Editor theme")
+               .locator("dd")).to_have_text(editor_theme)
         assert not errors, errors
         assert not external, external
     assert ini.read_bytes() == data
-    print(f"PASS: {expected} theme applied in initial HTML and Settings; existing INI preserved")
+    print(f"PASS: {app_theme} application and {editor_theme} editor; existing INI preserved")
 
 
 def main():
@@ -285,8 +315,12 @@ def main():
                 page.set_default_timeout(5000)
                 check_browser(page, url, root, out)
             assert ini.read_bytes() == legacy
-            check_theme(browser, root, ini, legacy + b"[ui]\ntheme = dark\n", "dark", out)
-            check_theme(browser, root, ini, legacy + b"[ui]\ntheme = invalid\n", "light", out)
+            light_editor = b"[editor]\ntheme = light\n"
+            check_theme(browser, root, ini, legacy + light_editor, "light", "light", out)
+            check_theme(browser, root, ini, legacy + b"[ui]\ntheme = dark\n" + light_editor,
+                        "dark", "light", out)
+            check_theme(browser, root, ini, legacy + b"[ui]\ntheme = invalid\n[editor]\ntheme = invalid\n",
+                        "light", "dark", out, warns=True)
         finally:
             browser.close()
 

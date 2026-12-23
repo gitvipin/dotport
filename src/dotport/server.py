@@ -88,6 +88,7 @@ class _Handler(BaseHTTPRequestHandler):
                 data = files("dotport").joinpath("static", resource).read_bytes()
                 if route == "/":
                     data = data.replace(b"{{theme}}", self.server.config.theme.encode("ascii"))
+                    data = data.replace(b"{{editor_theme}}", self.server.config.editor_theme.encode("ascii"))
                     data = data.replace(b"{{version}}", __version__.encode("ascii"))
                 self._send(200, data, media)
             elif route == "/api/status":

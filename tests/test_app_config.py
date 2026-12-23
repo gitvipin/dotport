@@ -16,7 +16,7 @@ from unittest.mock import patch
 from dotport.app_config import AppConfig, load_app_config
 from dotport.cli import main
 _DEFAULT_INI = (b"[logging]\nlevel = INFO\nfile_logging = true\n"
-                b"max_bytes = 1048576\nbackup_count = 3\n\n[ui]\ntheme = light\n\n")
+                b"max_bytes = 1048576\nbackup_count = 3\n\n[ui]\ntheme = light\n\n[editor]\ntheme = dark\n\n")
 
 
 class AppConfigTests(unittest.TestCase):
@@ -61,6 +61,26 @@ class AppConfigTests(unittest.TestCase):
                 self.assertEqual(bool(config.warning), warns)
                 if warns:
                     self.assertIn("using default light", config.warning)
+                self.assertEqual(self.path.read_bytes(), data)
+
+    def test_editor_theme_validation_and_independence(self):
+        for setting, theme, warns in [
+            (b"", "dark", False),
+            (b"[editor]\ntheme = light\n", "light", False),
+            (b"[editor]\ntheme = dark\n", "dark", False),
+            (b"[editor]\ntheme = unexpected\n", "dark", True),
+            (b"[editor]\ntheme = %(missing)s\n", "dark", True),
+        ]:
+            with self.subTest(setting=setting):
+                data = b"[ui]\ntheme = light\n" + setting
+                self.write(data)
+                config = load_app_config(self.root, initialize=True)
+                self.assertEqual(config.theme, "light")
+                self.assertEqual(config.editor_theme, theme)
+                self.assertEqual(bool(config.warning), warns)
+                if warns:
+                    self.assertIn("[editor] theme", config.warning)
+                    self.assertIn("using default dark", config.warning)
                 self.assertEqual(self.path.read_bytes(), data)
 
     def test_supported_levels(self):

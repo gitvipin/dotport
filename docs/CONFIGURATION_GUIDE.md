@@ -16,6 +16,9 @@ backup_count = 3
 
 [ui]
 theme = light
+
+[editor]
+theme = dark
 ```
 
 Choose `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case insensitive).
@@ -48,7 +51,11 @@ not saved. These preferences are separate from the developer settings below.
 Set `theme = light` or `theme = dark` in the `[ui]` section and restart
 `dotport ui`. The current theme is shown in **Settings**. Missing settings
 use light; invalid values warn on stderr and also use light. DotPort does
-not rewrite existing INI files. The editor follows the application theme.
+not rewrite existing INI files.
+
+Set `theme = dark` or `theme = light` in the separate `[editor]` section to
+style the configuration text area independently. Dark is the default when
+the editor setting is missing or invalid. Restart DotPort to apply changes.
 
 ### Persistent diagnostics
 
@@ -78,9 +85,12 @@ bits. macOS and unsupported environments use console diagnostics only.
 Paths are relative to the selected root (usually your home). Files can be missing and developer tools do not need to be installed. DotPort manages whole UTF-8 text files without parsing or reformatting tool syntax.
 
 In **Configurations**, expand a category and open a file under its tool. Files found
-on disk appear first within a tool; missing and unsupported paths remain listed.
+on disk appear first within a tool. Unsupported paths remain visible with
+their status. Missing supported files are grouped under a collapsed
+**Missing configurations** section within each tool.
 Search by category, tool, file name or path. Matching files stay under their
-category and tool. Opening a missing file does not create it.
+category and tool. Open a missing file’s row and choose **Create file** or
+**Create from template** when offered; the editor opens only after creation.
 
 | Previous UI group | New category → tool | Unchanged CLI IDs and paths | File relationship |
 | --- | --- | --- | --- |

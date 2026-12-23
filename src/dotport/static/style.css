@@ -126,7 +126,6 @@ label[for="catalog-search"] { font-weight: 600; }
 .catalog-file summary code { display: block; margin-left: 1rem; font-size: 13px; }
 .catalog-file summary .badge { display: inline-block; margin-left: 8px; }
 .catalog-editor { padding: 9px 0 0; }
-.catalog-editor textarea { background: var(--surface); }
 .transfer-nav { margin: 0 0 20px; }
 .transfer-nav button { min-width: 90px; justify-content: center; }
 .drop-zone { border-style: dashed; }
@@ -154,4 +153,39 @@ td button { margin-top: 6px; }
   .catalog-category > summary::after { grid-column: 3; grid-row: 1; }
   .catalog-count { grid-column: 2; }
   .preferences > div { grid-template-columns: 1fr; gap: 3px; }
+}
+
+.catalog-missing { margin: 8px 0 4px; }
+.catalog-missing > summary {
+  color: var(--muted);
+  font-size: 13px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 7px;
+}
+.catalog-missing > div { margin-inline-start: 10px; }
+
+:root[data-editor-theme="light"] {
+  --editor-bg: #fff;
+  --editor-ink: #202a34;
+  --editor-border: #9ca9b7;
+  --editor-selection: #cbe5fa;
+}
+:root[data-editor-theme="dark"] {
+  --editor-bg: #151c25;
+  --editor-ink: #e9edf2;
+  --editor-border: #75869a;
+  --editor-selection: #395474;
+}
+.catalog-editor textarea {
+  background: var(--editor-bg);
+  color: var(--editor-ink);
+  border-color: var(--editor-border);
+  caret-color: currentColor;
+}
+[data-editor-theme="light"] .catalog-editor textarea { color-scheme: light; }
+[data-editor-theme="dark"] .catalog-editor textarea { color-scheme: dark; }
+.catalog-editor textarea::selection {
+  background: var(--editor-selection);
+  color: var(--editor-ink);
 }

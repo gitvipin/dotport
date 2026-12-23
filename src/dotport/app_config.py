@@ -15,6 +15,8 @@ from pali import ConfigManager, Parameter
 from .app_logging import LOG_LEVELS, _DIRECTORY, open_root
 
 DEFAULT_THEME = "light"
+DEFAULT_EDITOR_THEME = "dark"
+_THEMES = {"light", "dark"}
 DEFAULT_LOG_LEVEL = "INFO"
 DEFAULT_MAX_BYTES = 1048576
 DEFAULT_BACKUP_COUNT = 3
@@ -38,6 +40,7 @@ class AppConfig:
     max_bytes: int = DEFAULT_MAX_BYTES
     backup_count: int = DEFAULT_BACKUP_COUNT
     theme: str = DEFAULT_THEME
+    editor_theme: str = DEFAULT_EDITOR_THEME
 
 
 def _load_from_root(manager, root, initialize):
@@ -105,6 +108,7 @@ def _publish_defaults(directory):
         "backup_count": str(DEFAULT_BACKUP_COUNT),
     }
     defaults["ui"] = {"theme": DEFAULT_THEME}
+    defaults["editor"] = {"theme": DEFAULT_EDITOR_THEME}
     staging = f".config-{uuid4().hex}.tmp"
     fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
@@ -122,7 +126,6 @@ def _publish_defaults(directory):
 def load_app_config(root: Path | str | None = None, *, initialize: bool = False) -> AppConfig:
     """Return effective preferences, optionally creating the default INI if absent."""
     manager = ConfigManager(required=False, param_vals={
-        "theme": Parameter("theme", DEFAULT_THEME, str),
         "level": Parameter("level", DEFAULT_LOG_LEVEL, str),
         "file_logging": Parameter("file_logging", True, bool),
         "max_bytes": Parameter("max_bytes", DEFAULT_MAX_BYTES, int),
@@ -155,15 +158,14 @@ def load_app_config(root: Path | str | None = None, *, initialize: bool = False)
 
     # Ensure the section exists even in a DEFAULT-only file. Don't insert a
     # level into the section: that would mask a level inherited from DEFAULT.
-    if not manager.has_section("logging"):
-        manager.add_section("logging")
-    if not manager.has_section("ui"):
-        manager.add_section("ui")
+    for section in ("logging", "ui", "editor"):
+        if not manager.has_section(section):
+            manager.add_section(section)
     warnings = []
 
     def read(name, default, validate, expected, *, section="logging"):
         try:
-            value = manager.get_param(name, section=section)
+            value = manager.get_param(name, val=default, section=section)
         except ConfigParserError as exc:
             warnings.append(f"invalid [{section}] {name} interpolation ({type(exc).__name__})")
         except ValueError:
@@ -183,11 +185,13 @@ def load_app_config(root: Path | str | None = None, *, initialize: bool = False)
     backup_count = read("backup_count", DEFAULT_BACKUP_COUNT,
                         lambda value: 1 <= value <= _MAX_BACKUP_COUNT,
                         f"an integer from 1 to {_MAX_BACKUP_COUNT}")
-    theme = read("theme", DEFAULT_THEME, lambda value: value in {"light", "dark"},
+    theme = read("theme", DEFAULT_THEME, _THEMES.__contains__,
                  "light or dark", section="ui")
+    editor_theme = read("theme", DEFAULT_EDITOR_THEME, _THEMES.__contains__,
+                        "light or dark", section="editor")
     warning = f".dotport/config.ini: {'; '.join(warnings)}" if warnings else None
     return AppConfig(log_level=level, warning=warning, file_logging=enabled,
-                     max_bytes=max_bytes, backup_count=backup_count, theme=theme)
+                     max_bytes=max_bytes, backup_count=backup_count, theme=theme, editor_theme=editor_theme)
 
 
 def _fallback(reason):

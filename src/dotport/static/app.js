@@ -137,12 +137,24 @@ async function configuration(item, node, currentGeneration, updateListing, curre
       node.append(element("p", explanation[current.status]));
       return;
     }
-    const missing = element("p", "This file does not exist. Enter content or create an empty file.");
-    missing.hidden = current.status !== "missing";
-    node.append(missing);
     function request(route, extra) {
       return api(route, {id: item.id, revision: current.revision,
         approved_destination: approvedDestination, ...extra});
+    }
+    if (current.status === "missing") {
+      const actions = element("div", undefined, "bar");
+      async function create(route, extra) {
+        const result = await request(route, extra);
+        if (generation !== currentGeneration) return;
+        node.replaceChildren();
+        await configuration(item, node, currentGeneration, updateListing, result, approvedDestination);
+        node.querySelector("textarea")?.focus();
+        saved(result, "File created");
+      }
+      actions.append(button("Create file", () => create("/api/save", {content: ""}), true));
+      if (item.template) actions.append(button("Create from template", () => create("/api/template")));
+      node.append(element("p", "This file does not exist yet."), actions);
+      return;
     }
     const editor = element("textarea");
     editor.value = current.content;
@@ -153,9 +165,6 @@ async function configuration(item, node, currentGeneration, updateListing, curre
       baseline = current.content.replace(/\r\n?/g, "\n");
       if (editor.value === baseline) drafts.delete(item.id);
       else drafts.add(item.id);
-      saveButton.textContent = current.status === "missing" ? "Create file" : "Save";
-      missing.hidden = current.status !== "missing";
-      backupButton.hidden = !readable(current);
     }
     editor.spellcheck = false;
     editor.setAttribute("aria-label", item.label);
@@ -165,8 +174,8 @@ async function configuration(item, node, currentGeneration, updateListing, curre
     });
     node.append(editor);
     const actions = element("div", undefined, "bar");
-    const saveButton = button(current.status === "missing" ? "Create file" : "Save", async () => {
-      if (editor.value === baseline && current.revision !== null) {
+    const saveButton = button("Save", async () => {
+      if (editor.value === baseline) {
         notice("No change.");
         return;
       }
@@ -180,7 +189,6 @@ async function configuration(item, node, currentGeneration, updateListing, curre
     const backupButton = button("Back up on-disk file", async () => {
       saved(await request("/api/backup"), "Backup created");
     });
-    backupButton.hidden = !readable(current);
     actions.append(saveButton, backupButton);
     if (item.template) actions.append(button("Load template", async () => {
       if (!confirm("Replace this configuration with the example? Existing contents will be backed up.")) return;
@@ -241,7 +249,18 @@ function configurationBrowser(currentGeneration) {
       const node = element("section", undefined, "catalog-tool");
       node.append(element("h3", tool));
       section.append(node);
+      const listed = element("div");
+      const missing = element("details", undefined, "catalog-missing");
+      const missingLabel = element("summary");
+      const missingFiles = element("div");
+      missing.append(missingLabel, missingFiles);
+      node.append(listed, missing);
       const rows = [];
+      function updateMissing() {
+        const count = [...missingFiles.children].filter(file => !file.hidden).length;
+        missing.hidden = !count;
+        missingLabel.textContent = `Missing configurations (${count})`;
+      }
       for (const item of [...files].sort((a, b) => Number(found(b)) - Number(found(a)))) {
         const file = element("details", undefined, "catalog-file");
         const title = element("summary");
@@ -249,12 +268,14 @@ function configurationBrowser(currentGeneration) {
         const updateListing = (fileStatus = item.status) => {
           badge.textContent = fileStatus;
           badge.className = `badge ${fileStatus}`;
+          const destination = item.status === "missing" ? missingFiles : listed;
+          if (file.parentNode !== destination) destination.append(file);
+          updateMissing();
           updateCount();
         };
         updateListing();
         title.append(element("strong", item.label), badge, element("code", item.path));
         file.append(title);
-        node.append(file);
         const editor = element("div", undefined, "catalog-editor");
         file.append(editor);
         function openEditor() {
@@ -266,7 +287,7 @@ function configurationBrowser(currentGeneration) {
         rows.push({file, fields: [category, tool, item.label, item.path, item.id]
           .map(value => value.toLowerCase())});
       }
-      toolRows.push({node, rows});
+      toolRows.push({node, rows, listed, missing, updateMissing, wasOpen: false});
     }
     groups.push({section, toolRows, wasOpen: false});
   }
@@ -278,10 +299,15 @@ function configurationBrowser(currentGeneration) {
     for (const group of groups) {
       const {section, toolRows} = group;
       if (query && !searching) group.wasOpen = section.open;
-      for (const {node, rows} of toolRows) {
+      for (const tool of toolRows) {
+        const {node, rows, listed, missing, updateMissing} = tool;
+        if (query && !searching) tool.wasOpen = missing.open;
         for (const {file, fields} of rows) {
           file.hidden = Boolean(query) && !fields.some(value => value.includes(query));
         }
+        updateMissing();
+        if (query) missing.open = !missing.hidden && [...listed.children].every(file => file.hidden);
+        else if (searching) missing.open = tool.wasOpen;
         node.hidden = rows.every(({file}) => file.hidden);
       }
       section.hidden = toolRows.every(({node}) => node.hidden);
@@ -550,6 +576,7 @@ async function settings(currentGeneration) {
     ["Configuration root", status.root],
     ["Application configuration", `${stateDir}/config.ini`],
     ["Application theme", document.documentElement.dataset.theme],
+    ["Editor theme", document.documentElement.dataset.editorTheme],
     ["Log location", `${stateDir}/dotport.log`],
     ["Log level", logs.log_level],
     ["File logging preference", logs.file_logging ? "Enabled" : "Disabled"],
@@ -571,10 +598,10 @@ function helpPage() {
   const topics = [
     ["Install and upgrade", "Use pipx install dotport to install, then pipx upgrade dotport to upgrade. For a pip installation, use python -m pip install --upgrade dotport in your environment."],
     ["Start the UI", "Run dotport ui and open the exact loopback URL printed in your terminal. Use dotport ui --open to launch the browser, or Ctrl+C to stop the server."],
-    ["Find and edit configurations", "Search by category, tool, name or path. Expand a category and open an individual file. Saving a change backs up the previous contents. If the file changed on disk, copy your draft before refreshing, then reconcile the changes before saving."],
+    ["Find and edit configurations", "Search by category, tool, name or path. Expand a category and open an individual file. To create a missing file, expand Missing configurations and choose Create file or Create from template when offered. Saving a change backs up the previous contents. If the file changed on disk, copy your draft before refreshing, then reconcile the changes before saving."],
     ["Backups and restoration", "Use Back up on-disk file in an editor to create a manual backup. In Backups, select Restore to recover earlier contents or Undo creation to remove a file created by DotPort. Confirm the target before proceeding."],
     ["Export and import", "In Transfer → Export, select files, review their contents and download the ZIP. Exports are not encrypted. In Transfer → Import, open a DotPort ZIP or legacy JSON manifest, preview the plan, and apply selected changes. Replaced files are backed up."],
-    ["Application configuration and themes", "Settings shows the path to config.ini. Set theme = light or theme = dark in the [ui] section and restart DotPort. Existing files without the setting and invalid values use light."],
+    ["Application configuration and themes", "Settings shows the path to config.ini. Set theme = light or theme = dark in [ui] for the application and in [editor] for the editor. Restart DotPort to apply changes. Missing or invalid values use light for the application and dark for the editor."],
     ["Logging", "Settings shows the log path and preferences. The [logging] section controls level, file_logging, max_bytes and backup_count. If file logging is disabled or unavailable, use console diagnostics."],
     ["Troubleshooting", "If the page cannot connect, check that the server is still running and use its exact URL. Run dotport doctor to inspect supported paths. If a link is broken, fix it outside DotPort and refresh."],
   ];
