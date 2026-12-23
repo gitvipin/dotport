@@ -23,6 +23,21 @@ from dotport import archive
 from dotport.catalog import targets
 from dotport.cli import main
 from dotport.server import DotPortServer
+from qa_fixtures import CONTENTS, legacy_backup, populate
+
+
+CATALOG_GROUPS = {
+    ("Shell", "Aliases"): {"alias": ".aliases", "alias-local": ".aliases_local"},
+    ("Shell", "Bash"): {"bash": ".bashrc", "bash-profile": ".bash_profile"},
+    ("Development tools", "Git"): {
+        "git": ".gitconfig", "git-xdg": ".config/git/config", "git-local": ".gitconfig_local",
+    },
+    ("Development tools", "Vim"): {"vim": ".vimrc", "vim-dir": ".vim/vimrc"},
+    ("Development tools", "Screen"): {"screen": ".screenrc"},
+    ("Editors", "VS Code"): {"vscode": "settings.json", "vscode-keys": "keybindings.json"},
+    ("AI tools", "Codex"): {"codex": ".codex/config.toml"},
+    ("AI tools", "Claude Code"): {"claude": ".claude/settings.json"},
+}
 
 
 class WorkflowTests(unittest.TestCase):
@@ -206,6 +221,60 @@ class HTTPTests(unittest.TestCase):
         self.assertNotIn(secret, diagnostics)
         self.assertNotIn(self.headers["X-DotPort-CSRF"], diagnostics)
         self.assertNotIn("Traceback", diagnostics)
+
+    def test_browser_inventory_covers_the_existing_cli_catalog(self):
+        populate(self.root)
+        (self.root / ".gitconfig_local").unlink()
+        (self.root / ".screenrc").unlink()
+        (self.root / ".screenrc").mkdir()
+        (self.root / ".vimrc").unlink()
+        (self.root / ".vimrc").symlink_to("missing")
+        code, payload, _ = self.request("/api/status")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(payload["targets"]), 14)
+        grouped = {}
+        statuses = {}
+        code_dir = ("Library/Application Support/Code/User" if sys.platform == "darwin"
+                    else ".config/Code/User")
+        for item in payload["targets"]:
+            group = (item["browser_category"], item["tool"])
+            path = Path(item["path"]).relative_to(self.root)
+            grouped.setdefault(group, {})[item["id"]] = path.as_posix()
+            statuses[item["id"]] = item["status"]
+        expected = {**CATALOG_GROUPS, ("Editors", "VS Code"): {
+            key: f"{code_dir}/{name}" for key, name in CATALOG_GROUPS["Editors", "VS Code"].items()
+        }}
+        self.assertEqual(grouped, expected)
+        expected_statuses = dict.fromkeys(CONTENTS, "present")
+        expected_statuses.update({"git-local": "missing", "screen": "unsupported", "vim": "broken"})
+        self.assertEqual(statuses, expected_statuses)
+        self.assertFalse((self.root / ".gitconfig_local").exists())
+        self.assertTrue((self.root / ".vimrc").is_symlink())
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["--root", str(self.root), "list"]), 0)
+        self.assertCountEqual([line.split(": ", 1)[0] for line in output.getvalue().splitlines()],
+                              expected_statuses.keys())
+
+    def test_grouped_git_files_keep_separate_transfer_and_recovery_identities(self):
+        populate(self.root)
+        identifier = legacy_backup(self.root, "git-xdg")
+        route = "/api/config/git-xdg"
+        _, before, _ = self.request(route)
+        self.assertEqual(before["content"], CONTENTS["git-xdg"])
+        edit = {"id": "git-xdg", "revision": before["revision"], "content": "[core]\n editor = vim\n"}
+        self.assertEqual(self.request("/api/save", edit, self.headers)[0], 200)
+        self.assertEqual(self.request("/api/save", edit, self.headers)[0], 400)
+        _, bundle, _ = self.request("/api/export", {"ids": ["git-xdg"]}, self.headers)
+        self.assertEqual(self.request("/api/restore", {"id": "git", "backup": identifier}, self.headers)[0], 400)
+        self.assertEqual(self.request("/api/restore", {"id": "git-xdg", "backup": identifier}, self.headers)[0], 200)
+        self.assertEqual(self.request(route)[1]["content"], "# legacy fixture\n")
+        _, preview, _ = self.request("/api/import/preview", {"bundle": bundle}, self.headers)
+        self.assertEqual([item["id"] for item in preview["plan"]], ["git-xdg"])
+        self.assertEqual(self.request("/api/import/apply", {"bundle": bundle, **preview}, self.headers)[0], 200)
+        self.assertEqual(self.request(route)[1]["content"], edit["content"])
+        self.assertEqual(self.request("/api/config/git")[1]["content"], CONTENTS["git"])
+        self.assertEqual(self.request("/api/config/git-local")[1]["content"], CONTENTS["git-local"])
 
     def test_static_assets_and_local_request_checks(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")

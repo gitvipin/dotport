@@ -77,14 +77,16 @@ function saved(result, verb) {
 
 const readable = item => ["present", "symlink"].includes(item.status);
 
-async function configuration(item, node, currentGeneration, current, approvedDestination) {
+async function configuration(item, node, currentGeneration, updateListing, current, approvedDestination) {
   try {
     current ??= await api(`/api/config/${item.id}`);
     if (generation !== currentGeneration) return;
-    const row = element("div", undefined, "bar");
-    const badge = element("span", current.status, `badge ${current.status}`);
-    row.append(element("code", current.path), badge);
-    node.append(row);
+    function syncListing() {
+      item.status = approvedDestination && current.status === "symlink" ? "approval-required" : current.status;
+      item.destination = current.destination;
+      updateListing(current.status);
+    }
+    syncListing();
     if (current.destination) {
       const destination = element("p", "Resolved destination: ");
       destination.append(element("code", current.destination));
@@ -95,8 +97,8 @@ async function configuration(item, node, currentGeneration, current, approvedDes
         if (!confirm(`Allow DotPort to read and manage this exact destination for this editor?\n${current.destination}`)) return;
         const approved = await api("/api/open", {id: item.id, approved_destination: current.destination});
         if (generation !== currentGeneration) return;
-        node.replaceChildren(element("h2", item.label));
-        await configuration(item, node, currentGeneration, approved, current.destination);
+        node.replaceChildren();
+        await configuration(item, node, currentGeneration, updateListing, approved, current.destination);
       }));
       return;
     }
@@ -121,14 +123,10 @@ async function configuration(item, node, currentGeneration, current, approvedDes
     let baseline = editor.value;
     function update(result) {
       current = result;
-      const listed = status.targets.find(entry => entry.id === item.id);
-      listed.status = approvedDestination && current.status === "symlink" ? "approval-required" : current.status;
-      listed.destination = current.destination;
+      syncListing();
       baseline = current.content.replace(/\r\n?/g, "\n");
       if (editor.value === baseline) drafts.delete(item.id);
       else drafts.add(item.id);
-      badge.textContent = current.status;
-      badge.className = `badge ${current.status}`;
       saveButton.textContent = current.status === "missing" ? "Create file" : "Save";
       missing.hidden = current.status !== "missing";
       backupButton.hidden = !readable(current);
@@ -171,6 +169,101 @@ async function configuration(item, node, currentGeneration, current, approvedDes
   } catch (error) {
     if (generation === currentGeneration) node.append(element("p", error.message));
   }
+}
+
+function configurationBrowser(currentGeneration) {
+  heading("Developer environment", "View, edit and back up your local tool preferences.");
+  const searchLabel = element("label", "Search configurations");
+  const search = element("input", undefined, "catalog-search");
+  search.type = "search";
+  search.placeholder = "Category, tool, file name or path";
+  searchLabel.htmlFor = search.id = "catalog-search";
+  const results = element("div");
+  const empty = element("p", "No matching configurations.");
+  empty.setAttribute("role", "status");
+  empty.hidden = true;
+  panel.append(searchLabel, search, results, empty);
+
+  const found = item => readable(item) || item.status === "approval-required";
+  const categories = new Map();
+  for (const item of status.targets) {
+    if (!categories.has(item.browser_category)) categories.set(item.browser_category, new Map());
+    const tools = categories.get(item.browser_category);
+    if (!tools.has(item.tool)) tools.set(item.tool, []);
+    tools.get(item.tool).push(item);
+  }
+
+  const groups = [];
+  for (const [category, tools] of categories) {
+    const section = element("details", undefined, "card catalog-category");
+    const summary = element("summary");
+    const count = element("span", undefined, "catalog-count");
+    summary.append(element("h2", category), count);
+    section.append(summary);
+    results.append(section);
+
+    const items = [...tools.values()].flat();
+    const updateCount = () => {
+      count.textContent = `${items.filter(found).length} of ${items.length} files found`;
+    };
+    updateCount();
+    const toolRows = [];
+    const orderedTools = [...tools].sort(([, a], [, b]) => Number(b.some(found)) - Number(a.some(found)));
+    for (const [tool, files] of orderedTools) {
+      const node = element("section", undefined, "catalog-tool");
+      node.append(element("h3", tool));
+      section.append(node);
+      const rows = [];
+      for (const item of [...files].sort((a, b) => Number(found(b)) - Number(found(a)))) {
+        const file = element("details", undefined, "catalog-file");
+        const title = element("summary");
+        const badge = element("span");
+        const updateListing = (fileStatus = item.status) => {
+          badge.textContent = fileStatus;
+          badge.className = `badge ${fileStatus}`;
+          updateCount();
+        };
+        updateListing();
+        title.append(element("strong", item.label), badge, element("code", item.path));
+        file.append(title);
+        node.append(file);
+        const editor = element("div", undefined, "catalog-editor");
+        file.append(editor);
+        function openEditor() {
+          if (!file.open) return;
+          file.removeEventListener("toggle", openEditor);
+          configuration(item, editor, currentGeneration, updateListing);
+        }
+        file.addEventListener("toggle", openEditor);
+        rows.push({file, fields: [category, tool, item.label, item.path, item.id]
+          .map(value => value.toLowerCase())});
+      }
+      toolRows.push({node, rows});
+    }
+    groups.push({section, toolRows, wasOpen: false});
+  }
+
+  let searching = false;
+  search.addEventListener("input", () => {
+    const query = search.value.trim().toLowerCase();
+    let matched = false;
+    for (const group of groups) {
+      const {section, toolRows} = group;
+      if (query && !searching) group.wasOpen = section.open;
+      for (const {node, rows} of toolRows) {
+        for (const {file, fields} of rows) {
+          file.hidden = Boolean(query) && !fields.some(value => value.includes(query));
+        }
+        node.hidden = rows.every(({file}) => file.hidden);
+      }
+      section.hidden = toolRows.every(({node}) => node.hidden);
+      if (query) section.open = !section.hidden;
+      else if (searching) section.open = group.wasOpen;
+      matched ||= !section.hidden;
+    }
+    empty.hidden = matched;
+    searching = Boolean(query);
+  });
 }
 
 async function history(currentGeneration) {
@@ -422,9 +515,8 @@ async function render() {
   const current = ++generation;
   panel.replaceChildren();
   document.querySelector("#breadcrumb").textContent = `Workspace / ${page}`;
-  const categories = [...new Set(status.targets.map(item => item.category))];
   navigation.replaceChildren();
-  for (const name of ["Overview", "Export", "Import", ...categories, "Backups", "Utilities", "Settings"]) {
+  for (const name of ["Overview", "Export", "Import", "Backups", "Utilities", "Settings"]) {
     const tab = button(name, async () => {
       if (name === page || !discard()) return;
       page = name;
@@ -434,16 +526,7 @@ async function render() {
     navigation.append(tab);
   }
   if (page === "Overview") {
-    heading("Developer environment", "View, edit and back up your local tool preferences.");
-    const grid = element("div", undefined, "grid");
-    for (const category of categories) {
-      const group = status.targets.filter(item => item.category === category);
-      const node = card(category);
-      node.append(element("p", `${group.filter(item => readable(item) || item.status === "approval-required").length} of ${group.length} files found`),
-        button(`Open ${category}`, async () => { page = category; await render(); }));
-      grid.append(node);
-    }
-    panel.append(grid);
+    configurationBrowser(current);
   } else if (page === "Backups") {
     await history(current);
   } else if (page === "Export") {
@@ -457,13 +540,6 @@ async function render() {
     heading("Workspace settings", `DotPort ${status.version} · Loopback only`);
     panel.append(element("p", "Configuration root"), element("code", status.root));
     panel.append(element("p", "To manage a different directory, restart DotPort with --root before ui."));
-  } else {
-    heading(page, "Only the files listed here are managed.");
-    await Promise.all(status.targets.filter(item => item.category === page).map(item => {
-      const node = card(item.label);
-      panel.append(node);
-      return configuration(item, node, current);
-    }));
   }
 }
 

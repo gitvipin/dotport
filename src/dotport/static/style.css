@@ -52,6 +52,27 @@ label.option { display: block; margin: 5px 0; }
 .file-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; background: #111722; padding: 12px; }
 details { margin: 10px 0; }
 summary { cursor: pointer; overflow-wrap: anywhere; }
+.catalog-search {
+  display: block;
+  width: min(100%, 34rem);
+  margin: 5px 0 22px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #111722;
+  color: inherit;
+  font: inherit;
+}
+.catalog-category > summary h2 { display: inline; }
+.catalog-count { display: inline-block; margin-left: 12px; color: var(--muted); font-size: 13px; }
+.catalog-tool { border-top: 1px solid var(--border); margin-top: 13px; padding-top: 10px; }
+.catalog-tool h3 { margin: 0 0 5px; font-size: 15px; }
+.catalog-file { margin: 6px 0; padding: 8px 11px; border-radius: 8px; background: #111722; }
+.catalog-file summary code { display: block; margin-left: 1.05rem; font-size: 13px; }
+.catalog-file summary .badge { display: inline-block; margin-left: 8px; }
+.catalog-file .badge.unsupported, .catalog-file .badge.broken, .catalog-file .badge.circular { color: #ffbcc6; }
+.catalog-editor { padding: 9px 6px 0; }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .drop-zone { border-style: dashed; }
 .drop-zone input { margin: 0 12px 10px 0; max-width: 100%; }
 .table-scroll { overflow-x: auto; margin: 12px 0; }

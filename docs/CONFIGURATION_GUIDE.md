@@ -67,16 +67,24 @@ bits. macOS and unsupported environments use console diagnostics only.
 
 Paths are relative to the selected root (usually your home). Files can be missing and developer tools do not need to be installed. DotPort manages whole UTF-8 text files without parsing or reformatting tool syntax.
 
-| Category | IDs and paths | Format / example |
-| --- | --- | --- |
-| Aliases | `alias`: `.aliases`; `alias-local`: `.aliases_local` | Shell; neutral shared template. |
-| Bash | `bash`: `.bashrc`; `bash-profile`: `.bash_profile` | Bash; optional interactive startup template sources both alias files. |
-| Git | `git`: `.gitconfig`; `git-xdg`: `.config/git/config`; `git-local`: `.gitconfig_local` | Git config; the template for `git` includes the local override. |
-| Vim | `vim`: `.vimrc`; `vim-dir`: `.vim/vimrc` | Vimscript; independent minimal example for `vim`. |
-| Screen | `screen`: `.screenrc` | GNU Screen syntax; personal preferences template. |
-| VS Code | `vscode` and `vscode-keys`: `settings.json` and `keybindings.json` under Linux `.config/Code/User/` or macOS `Library/Application Support/Code/User/` | JSON with comments accepted by VS Code; template for settings. See [VS Code settings](https://code.visualstudio.com/docs/configure/settings) and [keybindings](https://code.visualstudio.com/docs/configure/keybindings). |
-| Codex | `codex`: `.codex/config.toml` | TOML; neutral starter. See [Codex configuration basics](https://developers.openai.com/codex/config-basic/). |
-| Claude Code | `claude`: `.claude/settings.json` | Strict JSON; neutral empty object. See [Claude Code settings](https://code.claude.com/docs/en/settings). |
+In **Overview**, expand a category and open a file under its tool. Files found
+on disk appear first within a tool; missing and unsupported paths remain listed.
+Search by category, tool, file name or path. Matching files stay under their
+category and tool. Opening a missing file does not create it.
+
+| Previous UI group | New category → tool | Unchanged CLI IDs and paths | File relationship |
+| --- | --- | --- | --- |
+| Aliases | Shell → Aliases | `alias`: `.aliases`; `alias-local`: `.aliases_local` | Shared aliases and local additions. |
+| Shell | Shell → Bash | `bash`: `.bashrc`; `bash-profile`: `.bash_profile` | Interactive startup and login files. The startup template can source both alias files. |
+| Git | Development tools → Git | `git`: `.gitconfig`; `git-xdg`: `.config/git/config`; `git-local`: `.gitconfig_local` | Home and XDG preferences, plus local overrides included by the home template. |
+| Vim | Development tools → Vim | `vim`: `.vimrc`; `vim-dir`: `.vim/vimrc` | Two independently managed Vim startup locations. |
+| Screen | Development tools → Screen | `screen`: `.screenrc` | Single user preferences file. |
+| VS Code | Editors → VS Code | `vscode`: `settings.json`; `vscode-keys`: `keybindings.json` | Separate [settings](https://code.visualstudio.com/docs/configure/settings) and [shortcuts](https://code.visualstudio.com/docs/configure/keybindings) in the same user directory. |
+| Codex | AI tools → Codex | `codex`: `.codex/config.toml` | Single [user settings](https://developers.openai.com/codex/config-basic/) file. |
+| Claude | AI tools → Claude Code | `claude`: `.claude/settings.json` | Single [user settings](https://code.claude.com/docs/en/settings) file. |
+
+The VS Code user directory is `.config/Code/User/` on Linux and
+`Library/Application Support/Code/User/` on macOS.
 
 DotPort lists candidates independently rather than guessing which tool rules win. Default stable user paths are supported; project scopes, VS Code profiles/Insiders, and custom app environment directories such as `XDG_CONFIG_HOME`, `CODEX_HOME` or `CLAUDE_CONFIG_DIR` are not resolved. macOS normally starts zsh, so a Bash template only applies in Bash.
 

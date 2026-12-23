@@ -19,6 +19,19 @@ from . import archive, workflows as flow
 
 _LOG = getLogger(__name__)
 
+# Map existing inventory groups to browser labels without changing the CLI
+# catalog or re-declaring which files belong to each tool.
+_BROWSER_GROUPS = {
+    "Aliases": ("Shell", "Aliases"),
+    "Shell": ("Shell", "Bash"),
+    "Git": ("Development tools", "Git"),
+    "Vim": ("Development tools", "Vim"),
+    "Screen": ("Development tools", "Screen"),
+    "VS Code": ("Editors", "VS Code"),
+    "Codex": ("AI tools", "Codex"),
+    "Claude": ("AI tools", "Claude Code"),
+}
+
 _ASSETS = {
     "/": ("index.html", "text/html"),
     "/style.css": ("style.css", "text/css"),
@@ -72,8 +85,11 @@ class _Handler(BaseHTTPRequestHandler):
                 resource, media = _ASSETS[route]
                 self._send(200, files("dotport").joinpath("static", resource).read_bytes(), media)
             elif route == "/api/status":
+                targets = flow.inventory(self.server.store)
+                for item in targets:
+                    item["browser_category"], item["tool"] = _BROWSER_GROUPS[item["category"]]
                 self._json(200, {"root": str(self.server.store.root), "version": __version__,
-                                 "targets": flow.inventory(self.server.store), "csrf": self.server.token})
+                                 "targets": targets, "csrf": self.server.token})
             elif route == "/api/backups":
                 supported = {item.path for item in flow.CATALOG.values()}
                 backups = [item for item in self.server.store.backups()
