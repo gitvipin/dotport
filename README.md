@@ -2,7 +2,7 @@
 
 **Your environment. Everywhere.**
 
-DotPort moves selected developer settings from one machine to another. It also lets you discover, edit, back up, and restore those settings locally. It runs on Linux and macOS with Python 3.10+ and uses Pali 2.0.0 for console diagnostics.
+DotPort moves selected developer settings from one machine to another. It also lets you discover, edit, back up, and restore those settings locally. It runs on Linux and macOS with Python 3.10+ and uses Pali 2.0.0 for console diagnostics and [application preferences](docs/CONFIGURATION_GUIDE.md#dotport-application-preferences).
 
 ## Installation and upgrade
 

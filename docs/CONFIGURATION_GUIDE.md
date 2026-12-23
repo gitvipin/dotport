@@ -1,4 +1,29 @@
-# Supported configurations
+# Configuration guide
+
+## DotPort application preferences
+
+To set DotPort's console logging level, create the `~/.dotport` directory if
+needed and create or edit `~/.dotport/config.ini` as UTF-8 text in your editor:
+
+```ini
+[logging]
+level = INFO
+```
+
+Choose `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case insensitive).
+The INI follows standard ConfigParser rules, including inheritance from
+`[DEFAULT]`. An explicit `--log-level` (including `--log-level INFO`) takes
+precedence over a valid configured level. With no file or setting, DotPort
+uses `INFO`. Invalid or unreadable configuration produces a warning on stderr
+and falls back to `INFO` unless a CLI override is supplied.
+
+With `--root DIRECTORY`, DotPort uses only `DIRECTORY/.dotport/config.ini`
+for application preferences; it does not fall back to the home file. Use a
+path without symlink components and a regular file without hard links.
+DotPort never creates, repairs, or rewrites this file, and CLI overrides are
+not saved. These preferences are separate from the developer settings below.
+
+## Supported developer configurations
 
 Paths are relative to the selected root (usually your home). Files can be missing and developer tools do not need to be installed. DotPort manages whole UTF-8 text files without parsing or reformatting tool syntax.
 

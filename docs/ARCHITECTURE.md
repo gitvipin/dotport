@@ -2,6 +2,12 @@
 
 DotPort is a Python 3.10+ package with Pali 2.0.0 as its only runtime dependency. The catalog declares the only paths available through the CLI and browser. The shared workflows resolve these IDs, handle UTF-8 text and translate manifests into file operations. The lower-level `ConfigStore` also accepts explicit root-relative regular files for Python callers; it is not directly exposed over HTTP.
 
+Application preferences are loaded separately from the catalog and
+`ConfigStore`. After argument parsing, the CLI loads a root-scoped INI
+through an in-memory Pali `ConfigManager`, reports any startup warning on
+stderr, and passes the effective level to the existing console logging
+session. The CLI and loopback UI use that same session.
+
 ## File operations
 
 The configured path is always a catalog entry for CLI/UI operations. A root-relative catalog path can resolve through file or directory links; arbitrary non-catalog paths accepted by the Python API do not gain symlink traversal. Discovery distinguishes regular files, valid links, missing paths, broken links, circular/excessively deep chains, unsupported objects, and external destinations awaiting approval. Links and final files must be owned by the current user; final files must be regular, singly linked, and without special mode bits. The private backup tree cannot be used as a destination.

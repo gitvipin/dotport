@@ -14,6 +14,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from pali import getLogger
 
 from . import archive
+from .app_config import load_app_config
 from .app_logging import LOG_LEVELS, console_logging, log_failure
 from .config import ConfigError, ConfigStore
 from .version import __version__
@@ -26,8 +27,8 @@ def _parser():
     parser = argparse.ArgumentParser(prog="dotport", description="Your environment. Everywhere.")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", type=Path, help="existing configuration root (default: home)")
-    parser.add_argument("--log-level", type=str.upper, choices=LOG_LEVELS, default="INFO",
-                        help="diagnostic verbosity on stderr (default: INFO)")
+    parser.add_argument("--log-level", type=str.upper, choices=LOG_LEVELS,
+                        help="override configured stderr verbosity (default if unconfigured: INFO)")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="list supported settings, paths and status")
     commands.add_parser("discover", help="list existing supported settings")
@@ -121,7 +122,10 @@ def _edit(store, key, before, approved):
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
-    with console_logging(args.log_level):
+    config = load_app_config(args.root)
+    if config.warning:
+        print(f"dotport: warning: {config.warning}", file=sys.stderr)
+    with console_logging(args.log_level if args.log_level is not None else config.log_level):
         _LOG.info("DotPort started: %s", args.command)
         try:
             return _run(args)

@@ -19,8 +19,8 @@ class ConsoleLoggingTests(unittest.TestCase):
     def setUp(self):
         fixture = TemporaryDirectory()
         self.addCleanup(fixture.cleanup)
-        self.root = Path(fixture.name)
-        self.env = dict(os.environ, HOME=fixture.name, XDG_CONFIG_HOME=fixture.name,
+        self.root = Path(fixture.name).resolve()
+        self.env = dict(os.environ, HOME=str(self.root), XDG_CONFIG_HOME=str(self.root),
                         PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
 
     def dotport(self, *args):
@@ -61,6 +61,9 @@ class ConsoleLoggingTests(unittest.TestCase):
     def test_import_only_does_not_configure_logging_or_create_files(self):
         result = subprocess.run([sys.executable, "-c", """
 import logging
+from unittest.mock import patch
+with patch("pali.ConfigManager", side_effect=AssertionError("initialized on import")):
+    import dotport.app_config
 import dotport.cli
 import dotport.server
 for name in ("", "dotport", "dotport.cli", "dotport.server"):
@@ -70,6 +73,20 @@ assert logging.getLogger("dotport").level == logging.NOTSET
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout + result.stderr, b"")
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_help_and_version_do_not_initialize_configuration_or_create_files(self):
+        for args in (("--help",), ("ui", "--help"), ("--version",)):
+            with self.subTest(args=args):
+                result = self.dotport(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout)
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(list(self.root.iterdir()), [])
+                with patch("dotport.cli.load_app_config") as load, redirect_stdout(StringIO()):
+                    with self.assertRaises(SystemExit) as exited:
+                        main(["--root", str(self.root), *args])
+                    self.assertEqual(exited.exception.code, 0)
+                    load.assert_not_called()
 
     def test_repeated_sessions_and_cleanup_after_exception(self):
         parent = logging.getLogger("dotport")
