@@ -41,8 +41,10 @@ records access failures without stopping the inventory. The known
 are not. An outside link is reported as unsupported in this interface; the
 existing managed-path approval workflow is unchanged. The CLI and browser use the same enabled entries for file operations;
 unmanaged discovery results do not authorize any file operations. The
-browser reloads effective registrations on requests; no registration form
-or write endpoint is exposed.
+browser reloads effective registrations on inventory requests and invokes
+the same registry mutations as the CLI. Discovery observations are joined
+to the effective registry by normalized path so overrides and disabled
+registrations retain their IDs and metadata.
 
 The registry uses Pali's in-memory `ConfigManager` to read, validate, and
 write `[files.ID]` sections in the application INI. Mutations hold the
@@ -66,6 +68,19 @@ Snapshots preserve legacy regular-file and creation records. Linked snapshots ad
 ## Local UI and portability
 
 The HTTP server binds to IPv4 loopback only. It checks the exact Host on every request, rejects other supplied origins, requires the exact Origin and a per-server CSRF token for POSTs, and accepts external approval only through POST. The browser-supplied approval path is compared against the current resolution; it is never used as the path to open. Missing-file reads return a successful empty editor payload without creating anything. Static HTML/CSS/JS load from the wheel; file text goes through text/value rendering rather than HTML injection. No CORS or remote-access mode is offered. This is not an authentication layer against other programs running on the same machine.
+
+`GET /api/status` returns active `targets`, all `registrations` (including
+disabled ones) and unregistered catalog `candidates`. The browser separates
+these into Managed, Discovered and Missing without reading file contents.
+`POST /api/registry/manage` verifies the candidate's ID and path against
+fresh discovery; the locked mutation checks eligibility again and reuses a
+disabled registration without overwriting its metadata.
+`POST /api/registry/add` registers an explicit relative path (an optional
+`~/` prefix refers to the selected root), `/api/registry/update` patches
+registration metadata, and `/api/registry/enabled` sets a registration's
+enabled flag. None of these endpoints writes configuration contents or grants
+direct filesystem reads. File creation remains an explicit save or template
+operation for an enabled registration.
 
 ZIPs carry one `dotport.json` entry. The archive module bounds physical and uncompressed sizes, validates the member and compression type, and reads the entry without extraction. The same manifest parser and transfer workflows are used for CLI ZIPs, legacy directory manifests and browser uploads. Enabled local registration IDs are the only inputs to target resolution. Bundles cannot add or modify registrations. Review revisions (including link bindings), approved paths, and incoming digests are local plan data, not portable metadata. Apply rechecks the plan before writing and uses the same guarded save path as the editor. Each selected file reports its own outcome; an import is not a transaction.
 

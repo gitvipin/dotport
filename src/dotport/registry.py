@@ -2,6 +2,7 @@
 
 from configparser import Error as ConfigParserError
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 
@@ -128,27 +129,42 @@ class Registry:
             raise ConfigError("Cannot update the file registry; check .dotport/config.ini and retry") from None
         return entry
 
-    def _add(self, key, target, *, discovered=False):
+    def _add(self, key, target, *, discovered=False, reenable=False):
         def create(entries):
-            if key in entries:
+            existing = entries.get(key)
+            reuse = (reenable and existing is not None and not existing.enabled
+                     and existing.target.path == target.path)
+            if existing and not reuse:
                 raise ConfigError("Configuration ID is already registered; use files update or files enable")
-            if any(entry.target.path == target.path for entry in entries.values()):
+            if any(other != key and entry.target.path == target.path for other, entry in entries.items()):
                 raise ConfigError("Configuration path is already registered (possibly disabled)")
+            known = known_targets().get(key)
+            if not reuse and known and known.path != target.path:
+                raise ConfigError("This ID is reserved for a known configuration path")
             status = self.store._locate(_parts(target.path), discovery=True).status
             if status not in ("present", "symlink") and (discovered or status != "missing"):
                 raise ConfigError(f"Cannot register configuration: path is {status}")
-            return Registration(target)
+            return replace(existing, enabled=True) if reuse and existing is not None else Registration(target)
 
         return self._change(key, create)
 
     def add(self, key, path, **metadata):
         _validate_id(key)
         path = _portable_path(path)
-        known = known_targets()
-        if key in known and known[key].path != path:
-            raise ConfigError("This ID is reserved for a known configuration path")
-        target = known[key] if key in known else Target("Custom", PurePosixPath(path).name, path)
+        known = known_targets().get(key)
+        target = known if known and known.path == path else Target("Custom", PurePosixPath(path).name, path)
         return self._add(key, _metadata(target, **metadata))
+
+    def add_path(self, path, *, key=None, **metadata):
+        """Register a portable path, defaulting to a stable catalog or custom ID."""
+        if isinstance(path, str):
+            path = path.removeprefix("~/")
+        path = _portable_path(path)
+        if key is None:
+            key = next((key for key, target in known_targets().items() if target.path == path), None)
+            if key is None:
+                key = "custom-" + sha256(path.encode("utf-8")).hexdigest()[:32]
+        return key, self.add(key, path, **metadata)
 
     def manage(self, key, **metadata):
         """Register a known candidate that currently exists."""
@@ -158,19 +174,18 @@ class Registry:
             raise ConfigError("Unknown discovery ID; use dotport discover or add a custom file")
         return self._add(key, _metadata(target, **metadata), discovered=True)
 
-    def register(self, candidate, **metadata):
+    def register(self, candidate, *, reenable=False, **metadata):
         """Register an explicit candidate from the discovery interface."""
         key = candidate.id
         _validate_id(key)
         path = _portable_path(candidate.target.path)
-        known = known_targets()
-        if key in known and known[key].path != path:
-            raise ConfigError("This ID is reserved for a known configuration path")
+        known = known_targets().get(key)
         # Persist portable metadata only; provider templates are not authority.
-        target = known.get(key) or Target("Custom", PurePosixPath(path).name, path)
+        target = known if known and known.path == path else Target("Custom", PurePosixPath(path).name, path)
         options = dict(name=candidate.target.label, category=candidate.target.category,
                        syntax=candidate.target.syntax)
-        return self._add(key, _metadata(target, **(options | metadata)), discovered=True)
+        return self._add(key, _metadata(target, **(options | metadata)),
+                         discovered=True, reenable=reenable)
 
     def update(self, key, **metadata):
         def change(entries):

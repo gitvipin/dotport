@@ -21,6 +21,7 @@ class Candidate:
 
 def discover_candidates(
     store: ConfigStore, *, providers: Mapping[str, DiscoveryProvider] | None = None,
+    registrations=None,
 ) -> tuple[Candidate, ...]:
     """Inspect explicit root-relative paths, including missing and ineligible entries.
 
@@ -28,7 +29,7 @@ def discover_candidates(
     built-in catalog wins duplicate IDs and normalized paths, followed by
     provider order. Registration is looked up, never inferred from existence.
     """
-    registry = store.registry.registrations()
+    registry = store.registry.registrations() if registrations is None else registrations
     active = {entry.target.path for entry in registry.values() if entry.enabled}
     known = known_targets()
     # Keep known suggestions separate, but prefer the configured path for

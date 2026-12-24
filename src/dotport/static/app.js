@@ -143,14 +143,15 @@ async function configuration(item, node, currentGeneration, updateListing, curre
         approved_destination: approvedDestination, ...extra});
     }
     if (current.status === "missing") {
+      if (catalogTab !== "Missing") {
+        node.append(element("p", "This file is now missing. Refresh to find it under Missing."));
+        return;
+      }
       const actions = element("div", undefined, "bar");
       async function create(route, extra) {
         const result = await request(route, extra);
         if (generation !== currentGeneration) return;
-        node.replaceChildren();
-        const editor = await configuration(item, node, currentGeneration, updateListing, result, approvedDestination);
-        if (generation !== currentGeneration) return;
-        editor?.focus();
+        await refresh({nextTab: "Managed", openId: item.id});
         saved(result, "File created");
       }
       actions.append(button("Create file", () => create("/api/save", {content: ""}), true));
@@ -217,121 +218,324 @@ async function configuration(item, node, currentGeneration, updateListing, curre
   }
 }
 
-function configurationBrowser(currentGeneration) {
-  heading("Configurations", "Find and edit your local tool settings.");
+const catalogTabs = ["Managed", "Discovered", "Missing"];
+const standardCategories = ["Shell", "Development tools", "Editors", "AI tools", "Remote access", "Custom"];
+const syntaxTypes = {"text": "Plain text", "shell": "Shell", "ini": "INI", "json": "JSON",
+  "jsonc": "JSON with comments", "toml": "TOML"};
+const statusLabels = {"approval-required": "Approval required", broken: "Broken link",
+  circular: "Circular link", unsupported: "Unsupported path", unreadable: "Inaccessible"};
+let catalogTab = "Managed";
+let catalogQuery = "";
+
+function categoryChoices() {
+  return [...new Set([...standardCategories, ...status.registrations.map(item => item.browser_category)])];
+}
+
+function option(value, label = value) {
+  const node = element("option", label);
+  node.value = value;
+  return node;
+}
+
+function field(label, input) {
+  const node = element("label", label, "registration-field");
+  node.append(input);
+  return node;
+}
+
+let registryBusy = false;
+
+async function changeRegistration(action, data, destination, feedback) {
+  if (registryBusy || !confirmDiscard()) return;
+  registryBusy = true;
+  const current = generation;
+  panel.inert = true;
+  try {
+    const result = await api(`/api/registry/${action}`, data);
+    const next = await api("/api/status");
+    if (generation !== current) return;
+    status = next;
+    catalogTab = destination(result, next);
+    if (action !== "enabled" || data.enabled) catalogQuery = "";
+    await render();
+    panel.inert = false;
+    document.querySelector("#config-tab-" + catalogTab)?.focus();
+    notice(feedback);
+  } finally {
+    panel.inert = false;
+    registryBusy = false;
+  }
+}
+
+function registrationForm(item) {
+  const title = item ? "Edit registration" : "Add File";
+  const dialog = element("dialog", undefined, "registration-dialog card");
+  const heading = element("h2", title);
+  heading.id = "registration-title";
+  dialog.setAttribute("aria-labelledby", heading.id);
+  const form = element("form");
+  const path = element("input");
+  path.required = true;
+  path.placeholder = "~/.config/tool/settings.toml";
+  path.value = item?.relative_path ?? "";
+  path.readOnly = Boolean(item);
+  const name = element("input");
+  name.maxLength = 120;
+  name.value = item?.label ?? "";
+  const category = element("input");
+  category.maxLength = 120;
+  category.required = true;
+  category.value = item?.browser_category ?? "Custom";
+  const choices = element("datalist");
+  choices.id = "registration-categories";
+  choices.append(...categoryChoices().map(value => option(value)));
+  category.setAttribute("list", choices.id);
+  const syntax = element("select");
+  syntax.append(...Object.entries(syntaxTypes).map(([value, label]) => option(value, label)));
+  if (item && !(item.syntax in syntaxTypes)) syntax.append(option(item.syntax));
+  syntax.value = item?.syntax ?? "text";
+  if (!item) path.addEventListener("input", () => {
+    const portable = path.value.trim().replace(/^~\//, "").replace(/\/$/, "");
+    const known = [...status.registrations, ...status.candidates].find(entry => entry.relative_path === portable);
+    const basename = portable.split("/").at(-1);
+    name.placeholder = known?.label || basename || "Suggested from path";
+    if (!syntax.dataset.changed) {
+      const extension = basename.split(".").at(-1).toLowerCase();
+      const inferred = extension === "sh" || /(?:bash|zsh)(?:rc|_profile|env)$/.test(basename) ? "shell" :
+        Object.hasOwn(syntaxTypes, extension) ? extension : "text";
+      syntax.value = Array.from(syntax.options).some(entry => entry.value === known?.syntax)
+        ? known.syntax : inferred;
+    }
+  });
+  syntax.addEventListener("change", () => { syntax.dataset.changed = "true"; });
+  const actions = element("div", undefined, "bar");
+  const submit = element("button", item ? "Save registration" : "Register file", "primary");
+  submit.type = "submit";
+  const cancel = button("Cancel", () => dialog.close());
+  actions.append(submit, cancel);
+  const error = element("p", undefined, "registration-error");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  form.append(field("File path", path), field("Display name", name), field("Category", category),
+    choices, field("Syntax highlighting", syntax), error, actions);
+  dialog.append(heading);
+  if (!item) dialog.append(element("p", "Use a path relative to the selected root. Registration does not create or change the file. If it doesn’t exist, look in Missing."));
+  else dialog.append(element("p", "Changes apply to the registration, not the file contents."));
+  dialog.append(form);
+  dialog.addEventListener("close", () => dialog.remove());
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    error.hidden = true;
+    const data = item ? {id: item.id} : {path: path.value.trim()};
+    if (name.value !== (item?.label ?? "")) data.name = name.value;
+    if (!item || category.value !== item.browser_category) data.category = category.value;
+    if (!item || syntax.value !== item.syntax) data.syntax = syntax.value;
+    submit.disabled = cancel.disabled = true;
+    try {
+      await changeRegistration(item ? "update" : "add", data, (result, next) =>
+        next.targets.find(entry => entry.id === result.id)?.status === "missing" ? "Missing" : "Managed",
+      item ? "Registration updated." : "File registered. Its contents were not changed.");
+    } catch (failure) {
+      error.textContent = failure.message;
+      error.hidden = false;
+    } finally {
+      submit.disabled = cancel.disabled = false;
+    }
+  });
+  panel.append(dialog);
+  dialog.showModal();
+}
+
+function manageCandidate(item, category) {
+  return changeRegistration("manage", {id: item.id, path: item.relative_path, category},
+    () => "Managed", "File is now managed.");
+}
+
+function configurationRow(item, currentGeneration, openId) {
+  const file = element("details", undefined, "catalog-file");
+  const title = element("summary");
+  title.append(element("strong", item.label));
+  const badge = element("span", undefined, "badge");
+  const updateListing = (fileStatus = item.status) => {
+    const label = statusLabels[fileStatus] || {symlink: "Linked", missing: "Managed · missing"}[fileStatus] || "";
+    badge.textContent = label;
+    badge.hidden = !label;
+    badge.className = `badge ${fileStatus}`;
+  };
+  updateListing();
+  title.append(badge, element("code", item.path));
+  const body = element("div", undefined, "catalog-editor");
+  const actions = element("div", undefined, "bar");
+  actions.append(button("Edit registration", () => registrationForm(item)),
+    button("Unmanage", async () => {
+      if (!confirm("Stop managing this configuration? The file will not be deleted, backups will be retained, and you can enable management again.")) return;
+      await changeRegistration("enabled", {id: item.id, enabled: false},
+        () => catalogTab, "File unmanaged. Its contents and backups were retained.");
+    }));
+  file.append(title, body, actions);
+  function openEditor() {
+    if (!file.open) return;
+    file.removeEventListener("toggle", openEditor);
+    if (readable(item) || ["approval-required", "missing"].includes(item.status)) {
+      configuration(item, body, currentGeneration, updateListing).then(editor => {
+        if (item.id === openId) editor?.focus();
+      });
+    } else {
+      body.append(element("p", "DotPort cannot open this path. Check that it is a readable, supported file, then refresh."));
+    }
+  }
+  file.addEventListener("toggle", openEditor);
+  file.open = item.id === openId;
+  return file;
+}
+
+function candidateRow(item) {
+  const row = element("article", undefined, "catalog-file candidate-row");
+  const details = element("div");
+  details.append(element("strong", item.label), element("code", "~/" + item.relative_path));
+  const actions = element("div", undefined, "bar");
+  if (catalogTab === "Discovered") {
+    if (item.enabled === false) {
+      details.append(element("small", "Management disabled"));
+      actions.append(button("Re-enable", () => manageCandidate(item), true));
+    } else {
+      const category = element("select");
+      category.append(...categoryChoices().map(value => option(value)));
+      category.value = item.browser_category;
+      actions.append(field("Category", category),
+        button("Manage", () => manageCandidate(item,
+          category.value === item.browser_category ? undefined : category.value), true));
+    }
+  } else {
+    details.append(element("small", item.enabled === false ? "Management disabled" : "Not registered"));
+    if (item.enabled === false) actions.append(button("Re-enable", () =>
+      changeRegistration("enabled", {id: item.id, enabled: true}, () => "Missing", "File is now managed. It does not exist yet.")));
+  }
+  row.append(details);
+  if (actions.children.length) row.append(actions);
+  return row;
+}
+
+function configurationBrowser(currentGeneration, openId) {
+  heading("Configurations", "Find and manage your local tool settings.");
+  const tabItems = {
+    Managed: status.targets.filter(item => item.status !== "missing"),
+    Discovered: [...status.candidates, ...status.registrations.filter(item => !item.enabled)].filter(readable),
+    Missing: [...status.registrations, ...status.candidates].filter(item => item.status === "missing"),
+  };
+  const tabList = element("div", undefined, "bar config-tabs");
+  tabList.setAttribute("role", "tablist");
+  tabList.setAttribute("aria-label", "Configuration lists");
+  const results = element("div");
+  results.id = "config-results";
+  results.setAttribute("role", "tabpanel");
+  results.setAttribute("aria-labelledby", "config-tab-" + catalogTab);
+  const tabs = new Map();
+  for (const name of catalogTabs) {
+    const tab = button(name, async () => {
+      if (name === catalogTab || registryBusy || !confirmDiscard()) return;
+      catalogTab = name;
+      await render();
+      document.querySelector("#config-tab-" + name)?.focus();
+    });
+    tab.id = "config-tab-" + name;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", results.id);
+    tab.setAttribute("aria-selected", name === catalogTab);
+    tab.tabIndex = name === catalogTab ? 0 : -1;
+    tabs.set(name, tab);
+    tabList.append(tab);
+  }
+  tabList.addEventListener("keydown", event => {
+    const index = catalogTabs.indexOf(catalogTab);
+    const names = {ArrowLeft: catalogTabs.at(index - 1), ArrowRight: catalogTabs[(index + 1) % catalogTabs.length],
+      Home: catalogTabs[0], End: catalogTabs.at(-1)};
+    if (!Object.hasOwn(names, event.key)) return;
+    event.preventDefault();
+    tabs.get(names[event.key]).click();
+  });
+  const toolbar = element("div", undefined, "bar config-toolbar");
+  toolbar.append(tabList, button("Add File", () => registrationForm(), true));
+
   const searchLabel = element("label", "Search configurations");
   const search = element("input", undefined, "catalog-search");
   search.type = "search";
   search.placeholder = "Category, tool, file name or path";
   searchLabel.htmlFor = search.id = "catalog-search";
-  const results = element("div");
-  const empty = element("p", "No matching configurations.");
+  search.value = catalogQuery;
+  const empty = element("p");
   empty.setAttribute("role", "status");
-  empty.hidden = true;
-  panel.append(searchLabel, search, results, empty);
-
-  const found = item => readable(item) || item.status === "approval-required";
-  const categories = new Map();
-  for (const item of status.targets) {
-    if (!categories.has(item.browser_category)) categories.set(item.browser_category, new Map());
-    const tools = categories.get(item.browser_category);
-    if (!tools.has(item.tool)) tools.set(item.tool, []);
-    tools.get(item.tool).push(item);
-  }
-
+  panel.append(toolbar, searchLabel, search, results);
   const groups = [];
-  for (const [category, tools] of categories) {
+
+  for (const category of categoryChoices()) {
+    const items = tabItems[catalogTab].filter(item => item.browser_category === category);
+    if (!items.length) continue;
     const section = element("details", undefined, "card catalog-category");
     const summary = element("summary");
     const count = element("span", undefined, "catalog-count");
-    const description = element("div", undefined, "category-description");
-    description.append(element("h2", category), element("span", [...tools.keys()].join(" · "), "category-tools"));
-    summary.append(icon(category), description, count);
-    section.append(summary);
-    results.append(section);
-
-    const items = [...tools.values()].flat();
-    const updateCount = () => {
-      count.textContent = `${items.filter(found).length} of ${items.length} files found`;
-    };
-    updateCount();
-    const toolRows = [];
-    const orderedTools = [...tools].sort(([, a], [, b]) => Number(b.some(found)) - Number(a.some(found)));
-    for (const [tool, files] of orderedTools) {
-      const node = element("section", undefined, "catalog-tool");
-      node.append(element("h3", tool));
-      section.append(node);
-      const listed = element("div");
-      const missing = element("details", undefined, "catalog-missing");
-      const missingLabel = element("summary");
-      const missingFiles = element("div");
-      missing.append(missingLabel, missingFiles);
-      node.append(listed, missing);
-      const rows = [];
-      function updateMissing() {
-        const count = [...missingFiles.children].filter(file => !file.hidden).length;
-        missing.hidden = !count;
-        missingLabel.textContent = `Missing configurations (${count})`;
-      }
-      for (const item of [...files].sort((a, b) => Number(found(b)) - Number(found(a)))) {
-        const file = element("details", undefined, "catalog-file");
-        const title = element("summary");
-        const badge = element("span");
-        const updateListing = (fileStatus = item.status) => {
-          badge.textContent = fileStatus;
-          badge.className = `badge ${fileStatus}`;
-          const destination = item.status === "missing" ? missingFiles : listed;
-          if (file.parentNode !== destination) destination.append(file);
-          updateMissing();
-          updateCount();
-        };
-        updateListing();
-        title.append(element("strong", item.label), badge, element("code", item.path));
-        file.append(title);
-        const editor = element("div", undefined, "catalog-editor");
-        file.append(editor);
-        function openEditor() {
-          if (!file.open) return;
-          file.removeEventListener("toggle", openEditor);
-          configuration(item, editor, currentGeneration, updateListing);
-        }
-        file.addEventListener("toggle", openEditor);
-        rows.push({file, fields: [category, tool, item.label, item.path, item.id]
-          .map(value => value.toLowerCase())});
-      }
-      toolRows.push({node, rows, listed, missing, updateMissing, wasOpen: false});
+    const description = element("div");
+    const tools = [...new Set(items.map(item => item.tool))];
+    description.append(element("h2", category));
+    if (catalogTab === "Managed" && tools.some(tool => tool !== "Custom")) {
+      description.append(element("span", tools.join(" · "), "category-tools"));
     }
-    groups.push({section, toolRows, wasOpen: false});
+    summary.append(Object.hasOwn(iconPaths, category) ? icon(category) : icon("Configurations"),
+      description, count);
+    section.append(summary);
+    section.open = catalogTab === "Discovered" || items.some(item => item.id === openId);
+    const toolGroups = [];
+    for (const tool of catalogTab === "Managed" ? tools : [null]) {
+      const node = element("div", undefined, tool ? "catalog-tool" : "");
+      if (tool && tool !== "Custom") node.append(element("h3", tool));
+      const rows = [];
+      for (const item of items.filter(item => !tool || item.tool === tool)) {
+        const row = item.enabled ? configurationRow(item, currentGeneration, openId) : candidateRow(item);
+        rows.push({item, row});
+        node.append(row);
+      }
+      section.append(node);
+      toolGroups.push({node, rows});
+    }
+    results.append(section);
+    groups.push({section, count, toolGroups, wasOpen: section.open});
   }
+  results.append(empty);
 
   let searching = false;
-  search.addEventListener("input", () => {
-    const query = search.value.trim().toLowerCase();
-    let matched = false;
+  function filter() {
+    catalogQuery = search.value;
+    const query = catalogQuery.trim().toLowerCase();
+    const matches = item => [item.browser_category, item.category, item.tool, item.label,
+      item.path ?? "~/" + item.relative_path, item.relative_path, item.id]
+      .some(value => value.toLowerCase().includes(query));
+    for (const [name, tab] of tabs) tab.textContent = `${name} (${tabItems[name].filter(matches).length})`;
     for (const group of groups) {
-      const {section, toolRows} = group;
+      const {section, count, toolGroups} = group;
       if (query && !searching) group.wasOpen = section.open;
-      for (const tool of toolRows) {
-        const {node, rows, listed, missing, updateMissing} = tool;
-        if (query && !searching) tool.wasOpen = missing.open;
-        for (const {file, fields} of rows) {
-          file.hidden = Boolean(query) && !fields.some(value => value.includes(query));
-        }
-        updateMissing();
-        if (query) missing.open = !missing.hidden && [...listed.children].every(file => file.hidden);
-        else if (searching) missing.open = tool.wasOpen;
-        node.hidden = rows.every(({file}) => file.hidden);
+      let shown = 0;
+      for (const {node, rows} of toolGroups) {
+        for (const {item, row} of rows) row.hidden = !matches(item);
+        const visible = rows.filter(({row}) => !row.hidden).length;
+        shown += visible;
+        node.hidden = !visible;
       }
-      section.hidden = toolRows.every(({node}) => node.hidden);
-      if (query) section.open = !section.hidden;
+      section.hidden = !shown;
+      count.textContent = `${shown} ${shown === 1 ? "file" : "files"}`;
+      if (query) section.open = Boolean(shown);
       else if (searching) section.open = group.wasOpen;
-      matched ||= !section.hidden;
     }
-    empty.hidden = matched;
+    empty.hidden = tabItems[catalogTab].some(matches);
+    empty.textContent = query ? "No matching configurations in this tab." : {
+      Managed: "No existing managed configurations. Check Discovered or add a file.",
+      Discovered: "No additional eligible configurations found. Add a file to manage a known path.",
+      Missing: "No known or registered configurations are missing.",
+    }[catalogTab];
     searching = Boolean(query);
-  });
+  }
+  search.addEventListener("input", filter);
+  filter();
 }
-
 async function history(currentGeneration) {
   heading("Backups", "Restore an earlier version or undo a file created by DotPort.");
   const {backups} = await api("/api/backups");
@@ -343,11 +547,12 @@ async function history(currentGeneration) {
                 element("code", record.id));
     if (record.destination) node.append(element("code", record.destination));
     const item = status.targets.find(entry => entry.path === `${status.root.replace(/\/$/, "")}/${record.target}`);
-    if (item) {
+    if (item && !["unsupported", "unreadable", "circular"].includes(item.status)) {
       const actions = element("div", undefined, "bar");
       actions.append(button(record.kind === "created" ? "Undo creation" : "Restore", async () => {
         const latest = (await api("/api/status")).targets.find(entry => entry.id === item.id);
         const destination = record.destination ? ` at ${record.destination}` : "";
+        if (!latest) throw new Error("This file is no longer managed. Re-enable it before restoring.");
         if (record.destination && latest.destination !== record.destination) {
           throw new Error("The link no longer points to the destination in this backup.");
         }
@@ -614,7 +819,7 @@ function helpPage() {
   const topics = [
     ["Install and upgrade", "Use pipx install dotport to install, then pipx upgrade dotport to upgrade. For a pip installation, use python -m pip install --upgrade dotport in your environment."],
     ["Start the UI", "Run dotport ui and open the exact loopback URL printed in your terminal. Use dotport ui --open to launch the browser, or Ctrl+C to stop the server."],
-    ["Find and edit configurations", "Search by category, tool, name or path. Expand a category and open an individual file. To create a missing file, expand Missing configurations and choose Create file or Create from template when offered. Saving a change backs up the previous contents. If the file changed on disk, copy your draft before refreshing, then reconcile the changes before saving."],
+    ["Find and edit configurations", "Search across Managed, Discovered and Missing by category, tool, name or path. Open a file in Managed to edit it or change its registration. Manage a candidate in Discovered, or use Add File for a custom path. Registration never creates a file. To create a managed file, open its row in Missing and choose Create file or Create from template when offered. Saving a change backs up the previous contents. If the file changed on disk, copy your draft before refreshing, then reconcile the changes before saving."],
     ["Backups and restoration", "Use Back up on-disk file in an editor to create a manual backup. In Backups, select Restore to recover earlier contents or Undo creation to remove a file created by DotPort. Confirm the target before proceeding."],
     ["Export and import", "In Transfer → Export, select files, review their contents and download the ZIP. Exports are not encrypted. In Transfer → Import, open a DotPort ZIP or legacy JSON manifest, preview the plan, and apply selected changes. Replaced files are backed up."],
     ["Application configuration and themes", "Settings shows the path to config.ini. Set theme = light or theme = dark in [ui] for the application and in [editor] for the editor. Restart DotPort to apply changes. The editor defaults to dark with CodeMirror and syntax highlighting. In [editor], set engine = native for a plain textarea, or syntax_highlighting = false to keep CodeMirror without syntax colors."],
@@ -649,7 +854,7 @@ function transferPage() {
   else importPage();
 }
 
-async function render() {
+async function render(openId) {
   const current = ++generation;
   for (const editor of activeEditors) editor.destroy();
   activeEditors.clear();
@@ -658,7 +863,7 @@ async function render() {
   navigation.replaceChildren();
   for (const name of ["Configurations", "Backups", "Transfer", "Settings", "Help"]) {
     const tab = button(name, async () => {
-      if (name === page || !confirmDiscard()) return;
+      if (name === page || registryBusy || !confirmDiscard()) return;
       page = name;
       await render();
       if (page === name) panel.focus();
@@ -667,7 +872,7 @@ async function render() {
     if (name === page) tab.setAttribute("aria-current", "page");
     navigation.append(tab);
   }
-  if (page === "Configurations") configurationBrowser(current);
+  if (page === "Configurations") configurationBrowser(current, openId);
   else if (page === "Backups") await history(current);
   else if (page === "Transfer") transferPage();
   else if (page === "Settings") await settings(current);
@@ -678,12 +883,14 @@ function confirmDiscard() {
   return !drafts.size || confirm("Discard unsaved configuration edits?");
 }
 
-async function refresh({confirmDrafts = false} = {}) {
+async function refresh({confirmDrafts = false, nextTab, openId} = {}) {
+  if (registryBusy) return;
   const current = generation;
   const next = await api("/api/status");
-  if (current !== generation || (confirmDrafts && !confirmDiscard())) return;
+  if (current !== generation || registryBusy || (confirmDrafts && !confirmDiscard())) return;
   status = next;
-  await render();
+  if (nextTab) catalogTab = nextTab;
+  await render(openId);
 }
 
 window.addEventListener("beforeunload", event => {

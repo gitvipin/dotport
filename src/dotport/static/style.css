@@ -96,7 +96,7 @@ p { margin: 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
 .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
 code, textarea { font-family: ui-monospace, monospace; }
 code { overflow-wrap: anywhere; color: var(--muted); }
-textarea, .catalog-search {
+textarea, .catalog-search, .registration-field input, .registration-field select {
   background: var(--inset);
   color: inherit;
   border: 1px solid var(--border);
@@ -155,15 +155,20 @@ td button { margin-top: 6px; }
   .preferences > div { grid-template-columns: 1fr; gap: 3px; }
 }
 
-.catalog-missing { margin: 8px 0 4px; }
-.catalog-missing > summary {
-  color: var(--muted);
-  font-size: 13px;
-  padding: 6px 10px;
-  border: 1px dashed var(--border);
-  border-radius: 7px;
-}
-.catalog-missing > div { margin-inline-start: 10px; }
+.config-toolbar { justify-content: space-between; margin: 0 0 18px; }
+.config-tabs { margin: 0; }
+.config-tabs [aria-selected="true"] { background: var(--selected); color: var(--accent); border-color: var(--accent); }
+.candidate-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.candidate-row:first-child { margin-top: 13px; }
+.candidate-row code, .candidate-row small { display: block; color: var(--muted); }
+.candidate-row .bar { align-items: end; margin: 0; }
+.registration-field { display: grid; gap: 4px; font-weight: 600; min-width: 0; }
+.registration-field input, .registration-field select { font: inherit; font-weight: 400; width: 100%; }
+.registration-dialog { color: var(--ink); background: var(--surface); width: min(32rem, calc(100% - 24px)); }
+.registration-dialog::backdrop { background: #1018208c; }
+.registration-dialog form { display: grid; gap: 12px; }
+.registration-dialog .bar { margin-bottom: 0; }
+.registration-error { color: var(--error); margin: 0; }
 
 [data-editor-theme="light"] {
   --editor-bg: #fff;

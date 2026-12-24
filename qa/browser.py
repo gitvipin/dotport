@@ -1,9 +1,11 @@
-"""M04E browser acceptance using Playwright (development-only dependency)."""
+"""Browser acceptance using Playwright (development-only dependency)."""
 
 import argparse
 from contextlib import contextmanager
 import os
+import re
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -81,6 +83,7 @@ def check_browser(page, url, root, out, engine):
     expect(page.locator("#panel")).to_be_focused()
     nav.get_by_role("button", name="Configurations").click()
     search = page.get_by_role("searchbox", name="Search configurations")
+    expect(page.get_by_role("tab", name="Managed (13)")).to_have_attribute("aria-selected", "true")
     categories = page.locator(".catalog-category")
     expect(categories.locator("h2")).to_have_text(
         ["Shell", "Development tools", "Editors", "AI tools"])
@@ -92,7 +95,7 @@ def check_browser(page, url, root, out, engine):
     expect(categories.locator(".category-tools")).to_have_text(
         ["Aliases · Bash", "Git · Vim · Screen", "VS Code", "Codex · Claude Code"])
     expect(categories.locator(".catalog-count")).to_have_text(
-        ["4 of 4 files found", "4 of 6 files found", "2 of 2 files found", "2 of 2 files found"])
+        ["4 files", "5 files", "2 files", "2 files"])
     shot("01-light-configurations")
     development = categories.filter(has=page.get_by_role("heading", name="Development tools"))
     development.locator(":scope > summary").click()
@@ -100,20 +103,15 @@ def check_browser(page, url, root, out, engine):
     git = development.locator(".catalog-tool").filter(
         has=page.get_by_role("heading", name="Git", exact=True))
     expect(git).to_have_count(1)
-    expect(git.locator("summary .badge:visible")).to_have_text(["present", "present"])
-    missing_group = git.locator(".catalog-missing")
-    expect(missing_group).to_have_js_property("open", False)
-    expect(missing_group.locator("summary").first).to_have_text("Missing configurations (1)")
-    expect(git.get_by_text("Local Git overrides", exact=True)).to_be_hidden()
+    expect(git.get_by_text("Local Git overrides", exact=True)).to_have_count(0)
     expect(git.get_by_role("textbox")).to_have_count(0)
     assert not module_requests
-    expect(development.get_by_text("unsupported", exact=True)).to_be_visible()
-    shot("02-missing-configurations-collapsed")
+    expect(development.get_by_text("Unsupported path", exact=True)).to_be_visible()
     search.fill("Git")
     expect(page.locator(".catalog-category:visible")).to_have_count(1)
     expect(page.locator(".catalog-tool:visible")).to_have_count(1)
     expect(git.locator("summary strong")).to_have_text([
-        "Git preferences", "Git XDG preferences", "Local Git overrides"])
+        "Git preferences", "Git XDG preferences"])
     shot("03-git-files")
 
     search.fill("DEVELOPMENT TOOLS")
@@ -125,7 +123,7 @@ def check_browser(page, url, root, out, engine):
     expect(git.locator(".catalog-file:visible summary strong")).to_have_text("Git XDG preferences")
     shot("04-path-search")
     search.fill("not-a-configuration")
-    expect(page.get_by_text("No matching configurations.")).to_be_visible()
+    expect(page.get_by_text("No matching configurations in this tab.")).to_be_visible()
 
     catalog = targets()
     for key, item in catalog.items():
@@ -212,13 +210,13 @@ def check_browser(page, url, root, out, engine):
     paste_text(page, editor, "[core]\n editor = vim\n")
 
     search.fill("Local Git overrides")
+    page.get_by_role("tab", name="Missing (1)").click()
     missing = page.locator(".catalog-file:visible")
     missing.locator("summary").click()
     expect(missing.get_by_role("textbox")).to_have_count(0)
     assert not (root / catalog["git-local"].path).exists()
     missing.get_by_role("button", name="Create file").click()
-    expect(missing.locator("summary .badge")).to_have_text("present")
-    expect(missing_group).to_be_hidden()
+    expect(page.get_by_role("tab", name="Managed (1)")).to_have_attribute("aria-selected", "true")
     expect_editor_text(missing.get_by_role("textbox"), "", engine)
     assert (root / catalog["git-local"].path).read_bytes() == b""
 
@@ -254,11 +252,10 @@ def check_browser(page, url, root, out, engine):
     search.fill("Screen")
     unsupported = page.locator(".catalog-file:visible")
     unsupported.locator("summary").click()
-    expect(unsupported.get_by_text("This path does not resolve to a supported user-owned file.")).to_be_visible()
+    expect(unsupported.get_by_text("DotPort cannot open this path.", exact=False)).to_be_visible()
     expect(unsupported.get_by_role("textbox")).to_have_count(0)
 
     search.fill("")
-    expect(development).to_have_js_property("open", True)
     nav.get_by_role("button", name="Backups").click()
     expect(page.get_by_role("button", name="Restore", exact=True).first).to_be_visible()
     expect(page.locator(".cm-editor, .editor-host textarea")).to_have_count(0)
@@ -435,40 +432,185 @@ def check_cleanup(browser, root, ini, data):
         print(f"PASS ({engine}): editor resources cleaned up after navigation")
 
 
-def check_registered_file(browser, root):
-    root.mkdir()
-    file = root / "sample.settings"
-    file.write_text('{"fixture": 1}\n')
-    store = ConfigStore(root)
-    store.registry.add("browser-fixture", file.name, name="My settings",
-                       category="Local fixtures", syntax="json")
+def check_registration(browser, root, out, engine, theme):
+    populate(root)
+    (root / ".gitconfig_local").unlink()
+    (root / ".zshrc").write_text("# synthetic Zsh settings\n")
+    (root / ".tmux.conf").write_text("# synthetic Tmux settings\n")
+    custom = root / ".sample.json"
+    custom.write_text('{"fixture": 1}\n')
+    (root / "directory").mkdir()
+    ini = root / ".dotport" / "config.ini"
+    ini.parent.mkdir(mode=0o700)
+    ini.write_text(f"[ui]\ntheme = {theme}\n[editor]\nengine = {engine}\n")
+
+    def tab(name):
+        return page.get_by_role("tab", name=re.compile("^" + name))
+
+    def shot(name, *, full_page=True):
+        page.screenshot(path=out / f"{engine}-{name}.png", animations="disabled", full_page=full_page)
+
+    def open_row(query):
+        page.get_by_role("searchbox").fill(query)
+        row = page.locator(".catalog-file:visible").filter(has=page.locator("summary"))
+        expect(row).to_have_count(1)
+        row.locator("summary").click()
+        return row
+
     with running_server(root) as url, browser.new_context(
+            viewport={"width": 1440, "height": 900},
             permissions=["clipboard-read", "clipboard-write"]) as context:
         page = context.new_page()
         errors, external = monitor(page, url)
+        rejected = []
+        page.on("response", lambda response: rejected.append(response.url)
+                if response.status == 400 else None)
         page.goto(url)
-        page.get_by_role("searchbox").fill("My settings")
-        expect(page.get_by_role("heading", name="Local fixtures")).to_be_visible()
-        row = page.locator(".catalog-file:visible")
-        row.locator("summary").click()
+        expect(page.locator("html")).to_have_css("color-scheme", theme)
+        expect(tab("Managed")).to_have_attribute("aria-selected", "true")
+        expect(tab("Discovered")).to_have_text("Discovered (2)")
+        expect(page.get_by_text("Local Git overrides", exact=True)).to_have_count(0)
+        expect(page.get_by_text("Zsh interactive startup", exact=True)).to_have_count(0)
+        page.get_by_role("heading", name="Development tools", exact=True).click()
+        shot("m05c-managed")
+
+        tab("Managed").focus()
+        page.keyboard.press("ArrowRight")
+        expect(tab("Discovered")).to_be_focused()
+        expect(tab("Discovered")).to_have_attribute("aria-selected", "true")
+        shot("m05c-discovered")
+        search = page.get_by_role("searchbox")
+        search.fill("Local Git overrides")
+        expect(tab("Missing")).to_have_text("Missing (1)")
+        expect(page.get_by_text("No matching configurations in this tab.")).to_be_visible()
+        tab("Missing").click()
+        expect(search).to_have_value("Local Git overrides")
+        expect(page.get_by_text("Managed · missing", exact=True)).to_be_visible()
+        expect(page.locator(".editor-host")).to_have_count(0)
+        search.fill("")
+        page.get_by_text("Development tools", exact=True).click()
+        expect(page.locator(".candidate-row:visible").get_by_text("Not registered")).to_be_visible()
+        shot("m05c-missing")
+
+        tab("Discovered").click()
+        row = page.locator(".candidate-row").filter(has_text="Zsh interactive startup")
+        row.get_by_label("Category").select_option("Development tools")
+        row.get_by_role("button", name="Manage", exact=True).click()
+        expect(tab("Managed")).to_have_attribute("aria-selected", "true")
+        expect(tab("Discovered")).to_have_text("Discovered (1)")
+        row = open_row("Zsh interactive startup")
+        expect(row.get_by_role("textbox")).to_be_visible()
+        expect(page.get_by_role("heading", name="Development tools", exact=True)).to_be_visible()
+
+        def add_dialog(path):
+            page.get_by_role("button", name="Add File", exact=True).click()
+            dialog = page.get_by_role("dialog", name="Add File")
+            dialog.get_by_label("File path").fill(path)
+            return dialog
+
+        dialog = add_dialog("~/.sample.json")
+        expect(dialog.get_by_label("Display name")).to_have_attribute("placeholder", ".sample.json")
+        expect(dialog.get_by_label("Syntax highlighting")).to_have_value("json")
+        dialog.get_by_label("Display name").fill("Sample settings")
+        dialog.get_by_label("Category").fill("Fixture tools")
+        shot("m05c-add-file", full_page=False)
+        page.set_viewport_size({"width": 320, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.set_viewport_size({"width": 1440, "height": 900})
+        label = '<img src=x onerror="alert(1)">'
+        dialog.get_by_label("Display name").fill(label)
+        dialog.get_by_role("button", name="Register file").click()
+        expect(dialog).to_have_count(0)
+        expect(page.locator(".catalog-file img")).to_have_count(0)
+        row = open_row(label)
+        expect(row.get_by_text(label, exact=True)).to_be_visible()
         editor = row.get_by_role("textbox")
-        expect(editor.locator(".tok-number")).to_have_text("1")
+        expect_editor_text(editor, '{"fixture": 1}\n', engine)
+        if engine == "codemirror":
+            expect(editor.locator(".tok-number")).to_have_text("1")
+
         paste_text(page, editor, '{"fixture": 2}\n')
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        tab("Missing").click()
+        expect_editor_text(editor, '{"fixture": 2}\n', engine)
+        def protect_draft(dialog):
+            if "Stop managing" in dialog.message:
+                dialog.accept()
+            else:
+                assert "Discard unsaved" in dialog.message
+                dialog.dismiss()
+                page.remove_listener("dialog", protect_draft)
+        page.on("dialog", protect_draft)
+        row.get_by_role("button", name="Unmanage", exact=True).click()
+        expect_editor_text(editor, '{"fixture": 2}\n', engine)
         row.get_by_role("button", name="Save", exact=True).click()
         expect(page.locator("#message")).to_contain_text("Saved. Backup:")
-        assert file.read_bytes() == b'{"fixture": 2}\n'
+        assert custom.read_text() == '{"fixture": 2}\n'
+
+        row.get_by_role("button", name="Edit registration").click()
+        dialog = page.get_by_role("dialog", name="Edit registration")
+        dialog.get_by_label("Display name").fill("Personal fixture")
+        dialog.get_by_label("Category").fill("Editors")
+        dialog.get_by_label("Syntax highlighting").select_option("text")
+        dialog.get_by_role("button", name="Save registration").click()
+        expect(dialog).to_have_count(0)
+        row = open_row("Personal fixture")
+        expect(row.get_by_role("textbox")).to_be_visible()
+        expect(row.locator(".tok-number")).to_have_count(0)
+        registry = ConfigStore(root).registry
+        key = next(key for key, entry in registry.active().items() if entry.path == custom.name)
+
+        page.once("dialog", lambda dialog: dialog.accept())
+        row.get_by_role("button", name="Unmanage", exact=True).click()
+        expect(page.locator("#message")).to_contain_text("File unmanaged")
+        assert not registry.registrations()[key].enabled
+        assert custom.read_text() == '{"fixture": 2}\n'
         nav = page.get_by_role("navigation", name="Primary")
         nav.get_by_role("button", name="Backups").click()
-        store.registry.set_enabled("browser-fixture", False)
-        page.get_by_role("button", name="Refresh").click()
-        expect(page.get_by_role("heading", name=file.name, exact=True)).to_be_visible()
+        expect(page.get_by_role("heading", name=custom.name, exact=True)).to_be_visible()
         expect(page.get_by_role("button", name="Restore", exact=True)).to_have_count(0)
         nav.get_by_role("button", name="Configurations").click()
-        expect(page.get_by_role("heading", name="Local fixtures")).to_have_count(0)
-        assert file.read_bytes() == b'{"fixture": 2}\n'
-        assert not errors, errors
+        tab("Discovered").click()
+        page.get_by_role("button", name="Re-enable", exact=True).click()
+        expect(tab("Managed")).to_have_attribute("aria-selected", "true")
+        assert registry.active()[key].label == "Personal fixture"
+
+        subprocess.run([sys.executable, "-m", "dotport", "--root", str(root), "files",
+                        "update", key, "--name", "CLI fixture"], check=True, capture_output=True)
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        row = open_row("CLI fixture")
+        expect(row.get_by_role("textbox")).to_be_visible()
+
+        for path, message in (("~/.sample.json", "already registered"), ("~/../escape", "relative"),
+                              ("directory", "unsupported")):
+            dialog = add_dialog(path)
+            dialog.get_by_role("button", name="Register file").click()
+            expect(dialog.get_by_role("alert")).to_contain_text(message)
+            dialog.get_by_role("button", name="Cancel").click()
+
+        dialog = add_dialog("~/.fixtures/missing.toml")
+        dialog.get_by_label("Display name").fill("Missing fixture")
+        dialog.get_by_role("button", name="Register file").click()
+        expect(tab("Missing")).to_have_attribute("aria-selected", "true")
+        page.get_by_role("searchbox").fill("Missing fixture")
+        expect(page.locator(".catalog-file:visible").get_by_text("Managed · missing", exact=True)).to_be_visible()
+        expect(page.locator(".editor-host")).to_have_count(0)
+        assert not (root / ".fixtures").exists()
+        assert rejected == [url + "/api/registry/add"] * 3, rejected
+        assert all(resource == url + "/api/registry/add" and "status of 400" in message
+                   for resource, message in errors), errors
         assert not external, external
-    print("PASS: custom registry browser category, syntax, saving and live disabling with retained backup")
+
+    with running_server(root) as url, browser.new_context() as context:
+        page = context.new_page()
+        page.goto(url)
+        expect(tab("Managed")).to_have_attribute("aria-selected", "true")
+        expect_editor_text(open_row("CLI fixture").get_by_role("textbox"), '{"fixture": 2}\n', engine)
+        tab("Missing").click()
+        page.get_by_role("searchbox").fill("Missing fixture")
+        expect(page.locator(".catalog-file:visible").get_by_text("Managed · missing", exact=True)).to_be_visible()
+        assert not (root / ".fixtures").exists()
+    print(f"PASS ({engine}, {theme}): discovery, registration, validation, backups, drafts, CLI changes and restart")
 
 
 def main():
@@ -517,7 +659,8 @@ def main():
             for failure in ("load", "initialize"):
                 check_theme(browser, fixture, ini, legacy, "light", "dark", out, fallback=failure)
             check_cleanup(browser, fixture, ini, legacy)
-            check_registered_file(browser, Path(folder) / "registry")
+            check_registration(browser, Path(folder) / "registry-codemirror", out, "codemirror", "light")
+            check_registration(browser, Path(folder) / "registry-native", out, "native", "dark")
         finally:
             browser.close()
 

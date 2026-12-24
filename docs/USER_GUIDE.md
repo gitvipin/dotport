@@ -4,7 +4,19 @@
 
 ## Edit or recover settings
 
-Choose a category and a file in the UI, edit its text, and select **Save**. A missing file opens an empty editor: use **Create file** to create it, even if the contents are empty. Loading a template replaces the whole file. The editor never runs or sources what it displays.
+Open **Configurations → Managed**, expand a category, and choose a file. Edit its text and select **Save**. Loading a template replaces the whole file. The editor never runs or sources what it displays.
+
+## Manage configurations
+
+- **Managed** shows enabled registrations that aren't missing. If a path is broken, inaccessible or unsupported, the row explains why it cannot be opened.
+- **Discovered** shows eligible files DotPort knows about but does not manage yet. Choose a category and select **Manage**. For a previously unmanaged file, **Re-enable** keeps its registration metadata and backup history.
+- **Missing** separates managed registrations from known paths that aren't registered. To create a managed file, open its row and select **Create file** or, when available, **Create from template**. For an unregistered path, use **Add File** first if you want DotPort to manage it. Viewing this tab doesn't create or register anything.
+
+Use **Add File** for an explicit path such as `~/.config/tool/settings.toml` or `.config/tool/settings.toml`. Both are relative to the selected DotPort root, even with `--root`. You can override the suggested display name and highlighting, or choose or type a category. DotPort assigns the registration ID. Registering a path does not write to it; if it is absent, the registration appears in **Missing**.
+
+Open an existing registration and choose **Edit registration** to change its name, category or syntax. **Unmanage** keeps the actual file and its backups. If the file still exists and is eligible, re-enable it from **Discovered**; a disabled missing registration can be enabled from **Missing**. A disabled path that is no longer eligible can be re-enabled with the CLI after checking it.
+
+Search applies across the three tabs, and their counts show matching files. Select **Refresh** after changes from the CLI or another browser window. DotPort asks before discarding unsaved editor changes.
 
 ### Existing symbolic links
 

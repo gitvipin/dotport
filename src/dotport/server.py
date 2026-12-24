@@ -1,6 +1,7 @@
 """Loopback-only HTTP interface to the same workflows as the CLI."""
 
 import base64
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 import json
@@ -15,6 +16,7 @@ from pali import getLogger
 from .app_config import load_app_config
 from .app_logging import log_failure
 from .config import ConfigError
+from .discovery import discover_candidates
 from .version import __version__
 from . import archive, workflows as flow
 
@@ -41,6 +43,69 @@ _ASSETS = {
     "/app.js": ("app.js", "text/javascript"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
 }
+
+
+def _catalog_item(key, target, **details):
+    category, tool = _BROWSER_GROUPS.get(target.category, (target.category, None))
+    return {"id": key, "label": target.label, "category": target.category,
+            "browser_category": category if tool == target.tool else target.category,
+            "tool": target.tool or "Custom", "syntax": target.syntax,
+            "relative_path": target.path, "template": bool(target.template), **details}
+
+
+def _catalog(store):
+    registrations = store.registry.registrations()
+    observations = discover_candidates(store, registrations=registrations)
+    by_path = {candidate.target.path: candidate for candidate in observations}
+    registered_paths = {entry.target.path for entry in registrations.values()}
+    items = []
+    for key, entry in registrations.items():
+        path = entry.target.path
+        observation = by_path.get(path)
+        try:
+            details = store.details(path) if entry.enabled else {
+                "path": str(store.root / path), "destination": None,
+                "status": observation.status if observation else "unsupported",
+            }
+        except OSError:
+            details = {"path": str(store.root / path), "destination": None, "status": "unreadable"}
+        if observation and observation.status == "unreadable" and details["status"] != "approval-required":
+            details["status"] = "unreadable"
+        items.append(_catalog_item(key, entry.target, enabled=entry.enabled, **details))
+    candidates = [
+        _catalog_item(candidate.id, candidate.target, status=candidate.status)
+        for candidate in observations if candidate.target.path not in registered_paths
+    ]
+    return {"targets": [item for item in items if item["enabled"]],
+            "registrations": items, "candidates": candidates}
+
+
+def _registration_action(store, action, data):
+    key = data.get("id")
+    metadata = {field: data[field] for field in ("name", "category", "syntax") if field in data}
+    if action == "add":
+        key, entry = store.registry.add_path(data["path"], key=key, **metadata)
+    elif action == "manage":
+        registrations = store.registry.registrations()
+        # Discovery can report a known path under its catalog ID even when
+        # registered under a different ID. The effective ID is authoritative.
+        candidates = {item.target.path: item for item in
+                      discover_candidates(store, registrations=registrations)}
+        candidate = candidates.get(data["path"])
+        expected_id = next((registered_id for registered_id, item in registrations.items()
+                            if item.target.path == data["path"]), candidate.id if candidate else None)
+        if not candidate or key != expected_id or candidate.status not in flow.READABLE:
+            raise ConfigError("Configuration is no longer available to manage; refresh and retry")
+        if key != candidate.id:
+            candidate = replace(candidate, id=key)
+        entry = store.registry.register(candidate, reenable=True, **metadata)
+    elif action == "update":
+        entry = store.registry.update(key, **metadata)
+    elif action == "enabled":
+        entry = store.registry.set_enabled(key, data["enabled"])
+    else:
+        return None
+    return _catalog_item(key, entry.target, enabled=entry.enabled)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -105,13 +170,9 @@ class _Handler(BaseHTTPRequestHandler):
                     data = data.replace(b"{{editor_style_nonce}}", (style_nonce or "").encode("ascii"))
                 self._send(200, data, media, style_nonce=style_nonce)
             elif route == "/api/status":
-                targets = flow.inventory(self.server.store)
-                for item in targets:
-                    category, tool = _BROWSER_GROUPS.get(item["category"], (item["category"], None))
-                    item["browser_category"] = category if tool == item["tool"] else item["category"]
-                    item["tool"] = item["tool"] or "Custom"
-                self._json(200, {"root": str(self.server.store.root), "version": __version__,
-                                 "targets": targets, "csrf": self.server.token})
+                store = self.server.store
+                self._json(200, {"root": str(store.root), "version": __version__,
+                                 **_catalog(store), "csrf": self.server.token})
             elif route == "/api/settings":
                 config = self.server.config
                 self._json(200, {"log_level": self.server.log_level,
@@ -171,6 +232,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _action(self, route, data):
         store = self.server.store
+        if route.startswith("/api/registry/"):
+            return _registration_action(store, route.removeprefix("/api/registry/"), data)
         if route == "/api/export/review":
             items = flow.review_export(store, data["ids"], approvals=data.get("approvals"))
             return {"items": items, "review": flow.export_revisions(items)}

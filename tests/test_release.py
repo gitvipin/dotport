@@ -200,6 +200,75 @@ class HTTPTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_configuration_registration_routes_share_the_effective_registry(self):
+        (self.root / ".zshrc").write_text("# fixture\n")
+        (self.root / ".bashrc").touch(mode=0)
+        self.addCleanup((self.root / ".bashrc").chmod, 0o600)
+
+        def post(action, **data):
+            return self.request("/api/registry/" + action, data, self.headers)[:2]
+
+        def status():
+            return self.request("/api/status")[1]
+
+        before = status()
+        self.assertEqual(next(item for item in before["targets"] if item["id"] == "bash")["status"],
+                         "unreadable")
+        self.assertIn("zsh", [item["id"] for item in before["candidates"] if item["status"] == "present"])
+        self.assertNotIn("zsh", [item["id"] for item in before["targets"]])
+        self.assertEqual(self.request("/api/config/zsh")[0], 400)
+        self.assertEqual(self.request("/api/registry/manage", {"id": "zsh"})[0], 403)
+        self.assertEqual(post("manage", id="zsh", path="../.zshrc")[0], 400)
+        self.assertEqual(post("manage", id="zsh", path=".zshrc", category="Tools")[0], 200)
+        self.assertEqual(post("manage", id="zsh", path=".zshrc")[0], 400)
+
+        current = self.request("/api/config/zsh")[1]
+        code, saved, _ = self.request("/api/save", {
+            "id": "zsh", "content": "# edited fixture\n", "revision": current["revision"],
+        }, self.headers)
+        self.assertEqual(code, 200)
+        self.assertTrue(saved["backup"])
+        self.assertEqual(post("update", id="zsh", name="<b>Zsh</b>", syntax="text")[0], 200)
+        self.assertEqual(post("enabled", id="zsh", enabled=False)[0], 200)
+        self.assertEqual(self.request("/api/config/zsh")[0], 400)
+        self.assertEqual((self.root / ".zshrc").read_text(), "# edited fixture\n")
+        self.assertIn(saved["backup"], [record["id"] for record in self.request("/api/backups")[1]["backups"]])
+        self.assertEqual(post("add", path="~/.zshrc")[0], 400)
+        code, restored = post("manage", id="zsh", path=".zshrc", category="Shell")
+        self.assertEqual(code, 200)
+        self.assertEqual((restored["id"], restored["label"], restored["category"], restored["syntax"]),
+                         ("zsh", "<b>Zsh</b>", "Tools", "text"))
+        self.assertNotIn("zsh", [item["id"] for item in status()["candidates"]])
+
+        self.store.registry.add("other-id", ".tmux.conf", name="My multiplexer")
+        (self.root / ".tmux.conf").write_text("# fixture\n")
+        self.store.registry.set_enabled("other-id", False)
+        self.assertEqual(post("manage", id="tmux", path=".tmux.conf")[0], 400)
+        self.assertEqual(post("manage", id="other-id", path=".tmux.conf")[1]["label"], "My multiplexer")
+        code, added = post("add", path="~/.settings/options.toml", name="Example", syntax="toml")
+        self.assertEqual(code, 200)
+        key = added["id"]
+        self.assertEqual(added["relative_path"], ".settings/options.toml")
+        self.assertFalse((self.root / ".settings").exists())
+        self.assertEqual(next(item["status"] for item in status()["targets"] if item["id"] == key), "missing")
+        self.assertEqual(post("add", path=".settings//options.toml")[0], 400)
+        self.store.registry.update(key, category="CLI override")
+        self.assertEqual(post("update", id=key, name="Browser override")[0], 200)
+        self.assertEqual(next(item["category"] for item in status()["targets"] if item["id"] == key),
+                         "CLI override")
+        (self.root / ".profile").touch()
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(post, "manage", id="profile", path=".profile")
+            second = workers.submit(post, "add", path="~/.profile")
+            self.assertEqual(sorted([first.result()[0], second.result()[0]]), [200, 400])
+        self.assertEqual([item["id"] for item in status()["targets"]
+                          if item["relative_path"] == ".profile"], ["profile"])
+        (self.root / "directory").mkdir()
+        (self.root / "linked").symlink_to("/outside-root")
+        for path in ("~/../other", "/absolute", ".ssh/id_rsa", "directory", "linked", "C:\\path"):
+            with self.subTest(path=path):
+                self.assertEqual(post("add", path=path)[0], 400)
+
     def test_http_diagnostics_omit_request_data_and_exception_messages(self):
         stderr = io.StringIO()
         secret = "synthetic-private-marker"

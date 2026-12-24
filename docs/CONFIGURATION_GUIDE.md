@@ -105,13 +105,11 @@ bits. macOS and unsupported environments use console diagnostics only.
 
 Paths are relative to the selected root (usually your home). Files can be missing and developer tools do not need to be installed. The table lists the default registrations; use `dotport files list` for the effective registry, including disabled entries. DotPort manages whole UTF-8 text files without parsing or reformatting tool syntax.
 
-In **Configurations**, expand a category and open a file under its tool. Files found
-on disk appear first within a tool. Unsupported paths remain visible with
-their status. Missing supported files are grouped under a collapsed
-**Missing configurations** section within each tool.
-Search by category, tool, file name or path. Matching files stay under their
-category and tool. Open a missing file’s row and choose **Create file** or
-**Create from template** when offered; the editor opens only after creation.
+In **Configurations**, the **Managed** tab groups enabled, non-missing
+registrations by category and tool. The **Discovered** tab lists eligible files
+that aren't actively managed. The **Missing** tab lists absent paths, including
+known paths that aren't registered. See the [user guide](USER_GUIDE.md#manage-configurations)
+for registering paths, choosing categories and explicitly creating a missing file.
 
 | Previous UI group | New category → tool | Unchanged CLI IDs and paths | File relationship |
 | --- | --- | --- | --- |
