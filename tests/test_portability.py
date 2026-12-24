@@ -291,6 +291,18 @@ class PortabilityTests(unittest.TestCase):
         self.assertIn(previous, {backup["id"] for backup in self.b.backups()})
         self.assertIn(result["backup"], {backup["id"] for backup in self.b.backups()})
 
+    def test_zip_import_snapshot_records_reason_and_exact_displaced_bytes(self):
+        original = b"# existing  \r\n"
+        (self.destination / ".gitconfig").write_bytes(original)
+        flow.save(self.a, "git", "# synthetic portable value\n", None)
+        self.zip.write_bytes(flow.export_zip(self.a, ["git"]))
+        self.cli(self.destination, "import", self.zip, "--apply")
+        row, = self.b.backups()
+        self.assertEqual(row["reason"], "import")
+        self.assertEqual(self.b.preview_backup(".gitconfig", row["id"])[1], original)
+        self.b.restore(".gitconfig", row["id"])
+        self.assertEqual((self.destination / ".gitconfig").read_bytes(), original)
+
 
 class ArchiveTests(unittest.TestCase):
     @staticmethod

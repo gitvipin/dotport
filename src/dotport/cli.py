@@ -55,6 +55,7 @@ def _parser():
             command.add_argument("--replace", action="store_true", help="replace existing content after backing it up")
         elif name == "restore":
             command.add_argument("backup_id")
+            command.add_argument("--preview", action="store_true", help="inspect the backup without restoring it")
     history = commands.add_parser("backups", help="list backup IDs and original paths")
     history.add_argument("id", nargs="?")
     export = commands.add_parser("export", help="write a new ZIP archive or legacy bundle directory")
@@ -206,16 +207,11 @@ def _run(args, config):
                     if not item.managed and item.status in ("present", "symlink"):
                         print(f"{item.id}: {store.root / item.target.path} [{item.status}; unmanaged]")
         elif command == "backups":
-            path = None
-            if args.id:
-                registration = store.registry.registrations().get(args.id)
-                if registration is None:
-                    raise ConfigError("Unknown registration ID; use dotport files list")
-                path = registration.target.path
-            for record in store.backups():
-                if path is None or path == record["target"]:
-                    date = datetime.fromtimestamp(record["time"]).isoformat(timespec="seconds")
-                    print(record["id"], date, record["kind"], record["target"] or "-")
+            for record in flow.backup_inventory(store, args.id):
+                date = datetime.fromtimestamp(record["time"]).astimezone().isoformat(timespec="seconds")
+                print(record["id"], date, record["kind"], record["target"] or "-",
+                      f'— {record["label"]}', record["category"] or "-",
+                      record["registration_status"], record.get("reason", ""))
         elif command == "export":
             approvals = _approvals(store, args.approve_destination)
             reviewed = flow.review_export(store, args.ids, approvals=approvals)
@@ -270,6 +266,21 @@ def _run(args, config):
         else:
             key = args.id
             approved = args.approve_destination
+            if command == "restore" and args.preview:
+                preview = flow.preview_restore(store, key, args.backup_id, approved=approved)
+                print(f'Backup: {args.backup_id}\nDestination: {preview["destination"]}')
+                if preview["content"] is None:
+                    print("Undo record: the configuration did not exist.")
+                else:
+                    print(f'{preview["size"]} bytes ({preview["encoding"]} preview)')
+                    # Do not interpret terminal control characters from stored configuration bytes.
+                    print("".join(char if char.isprintable() or char in "\n\t" else ascii(char)[1:-1]
+                                  for char in preview["content"]))
+                    if preview["truncated"]:
+                        print("Preview truncated; the full file is preserved in the backup.")
+                if preview["error"]:
+                    print(preview["error"], file=sys.stderr)
+                return 0
             path = flow.target(store, key).path
             if command == "backup":
                 print(store.backup(path, approved=approved))
@@ -290,7 +301,7 @@ def _run(args, config):
                     if before["status"] in flow.READABLE and before["content"] != content and not args.replace:
                         raise ConfigError("Configuration exists; add --replace to back up and replace it")
                     _report(flow.save(store, key, content, before["revision"], approved=approved,
-                                      expected_path=before["path"]))
+                                      expected_path=before["path"], reason="template"))
                 elif command == "save":
                     if args.source == "-":
                         content = _input(sys.stdin.buffer)

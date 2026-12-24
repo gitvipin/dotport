@@ -28,8 +28,8 @@ dotport --log-level DEBUG discover 2> dotport-diagnostics.log
 | `edit ID` | Edit a private temporary copy using `VISUAL`, then `EDITOR`, then `vi`; save only after a successful editor exit. Use a waiting command for GUI editors, e.g. `VISUAL='code --wait'`. |
 | `save ID SOURCE` | Read UTF-8 from a filename, or `-` for stdin, and save it with recovery. |
 | `load ID [--replace]` | Install a neutral bundled template if available. Replacing different existing contents requires `--replace`. |
-| `backup ID` / `backups [ID]` | Snapshot the on-disk file or list backup IDs, timestamps, types, and targets. |
-| `restore ID BACKUP_ID` | Restore a backup to its original target. This can also undo an unchanged DotPort-created file. |
+| `backup ID` / `backups [ID]` | Snapshot the on-disk file or list backup IDs, timestamps, original paths, current registration metadata, and recorded reasons. |
+| `restore ID BACKUP_ID [--preview]` | Inspect a backup without writing, or restore it to its original target. This can also undo an unchanged DotPort-created file. |
 | `export OUTPUT ID [ID ...] [--review-only]` | Export selected files to a new file-based v2 .zip, or to a new directory containing a legacy v1 dotport.json. Review-only validates selections without writing. |
 | `import BUNDLE [--select ID ...] [--apply]` | Preview a ZIP or legacy directory/JSON manifest; select a subset with repeatable --select. Add --apply to recheck and write. With no selection, blocked and registration-pending files are skipped. |
 | `doctor` | Print version, interpreter/platform, root, editor availability and configuration statuses. |

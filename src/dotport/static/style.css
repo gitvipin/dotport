@@ -248,3 +248,11 @@ label[for="catalog-search"] { font-weight: 600; }
 .editor-host :is(.tok-string, .tok-string2, .tok-quote) { color: var(--editor-value); }
 .editor-host :is(.tok-propertyName, .tok-variableName, .tok-definition, .tok-typeName) { color: var(--editor-key); }
 .editor-host :is(.tok-number, .tok-bool) { color: var(--editor-number); }
+
+.backup-groups { display: grid; gap: 14px; margin-top: 14px; }
+.backup-groups > .card { margin: 0; }
+.backup-metadata { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.backup-versions { list-style: none; padding: 0; margin: 12px 0 0; }
+.backup-version { border-top: 1px solid var(--border); padding: 10px 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.backup-version:last-child { padding-bottom: 0; }
+.backup-dialog { width: min(48rem, calc(100% - 24px)); margin: auto; overflow-wrap: anywhere; }

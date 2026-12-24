@@ -545,37 +545,158 @@ function configurationBrowser(currentGeneration, openId) {
   search.addEventListener("input", filter);
   filter();
 }
+const backupReasons = {
+  manual: "Manual backup", edit: "Before save", import: "Before import",
+  template: "Before template load", restore: "Before restore",
+};
+
+function backupTime(record) {
+  const date = new Date(record.time * 1000);
+  const time = element("time", date.toLocaleString());
+  time.dateTime = date.toISOString();
+  return time;
+}
+
+async function reviewBackup(record, currentGeneration) {
+  const undo = record.kind === "created";
+  const request = {id: record.registration, backup: record.id, expected_path: record.path};
+  let review = await api("/api/restore/preview", request);
+  if (generation !== currentGeneration || panel.querySelector(".backup-dialog")) return;
+  const dialog = element("dialog", undefined, "registration-dialog backup-dialog card");
+  const title = element("h2", undo ? "Review undo creation" : "Review backup");
+  title.id = "backup-review-title";
+  dialog.setAttribute("aria-labelledby", title.id);
+  const version = element("p");
+  version.append(backupTime(record), " · ", element("code", record.id));
+  const destination = element("p", "Destination: ");
+  destination.append(element("code", review.destination));
+  const preview = review.content === null
+    ? element("p", "This record has no saved file. Undoing creation removes the file only if it is unchanged.")
+    : element("pre", review.content || "(Empty file)", "file-preview");
+  if (review.content !== null) {
+    preview.setAttribute("aria-label", "Backup contents");
+    preview.tabIndex = 0;
+  }
+  const error = element("p", undefined, "registration-error");
+  error.setAttribute("role", "alert");
+  const impact = element("p");
+  const actions = element("div", undefined, "bar");
+  const cancel = button("Cancel", () => dialog.close());
+  let busy = false;
+  const restore = button(undo ? "Confirm undo creation" : "Confirm restore", async () => {
+    busy = true;
+    cancel.disabled = true;
+    try {
+      const result = await api("/api/restore", {...request, revision: review.revision});
+      dialog.close();
+      if (generation !== currentGeneration) return;
+      await refresh();
+      saved(result, undo ? "Creation undone" : "Restored");
+    } catch (failure) {
+      error.textContent = failure.message;
+    } finally {
+      busy = false;
+      cancel.disabled = false;
+    }
+  }, true, () => !review.revision);
+  const approve = button("Approve linked destination", async () => {
+    if (!confirmDestination(record.label, review.destination, "review and restore")) return;
+    request.approved_destination = review.destination;
+    try {
+      const approved = await api("/api/restore/preview", request);
+      if (approved.backup_revision !== review.backup_revision) {
+        throw new Error("Backup changed; close the preview and review again.");
+      }
+      review = approved;
+      update();
+    } catch (failure) {
+      error.textContent = failure.message;
+    }
+  });
+  function update() {
+    error.textContent = review.error || "";
+    restore.hidden = !review.revision;
+    restore.disabled = !review.revision;
+    approve.hidden = !review.approval_required;
+    impact.textContent = !review.revision ? "" : review.exists
+      ? "DotPort will back up the current file before changing it."
+      : undo ? "The destination is already missing." : "The destination file will be recreated.";
+  }
+  update();
+  actions.append(approve, restore, cancel);
+  dialog.append(title, element("p", record.label), version, destination);
+  if (review.truncated || review.encoding === "hex") {
+    dialog.append(element("p", (review.truncated ? "Preview truncated. " : "")
+      + (review.encoding === "hex" ? "Contents shown as hexadecimal bytes. " : "")
+      + "Restoration uses the complete backup."));
+  }
+  dialog.append(preview, impact, error, actions);
+  dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+  dialog.addEventListener("close", () => dialog.remove());
+  panel.append(dialog);
+  dialog.showModal();
+  cancel.focus();
+}
+
 async function history(currentGeneration) {
-  heading("Backups", "Restore an earlier version or undo a file created by DotPort.");
+  heading("Backups", "Review an earlier version before restoring it.");
   const {backups} = await api("/api/backups");
   if (generation !== currentGeneration) return;
-  if (!backups.length) panel.append(element("p", "No backups yet."));
-  for (const record of backups) {
-    const node = card(record.target || "Unreadable backup");
-    node.append(element("p", `${new Date(record.time * 1000).toLocaleString()} · ${record.kind}`),
-                element("code", record.id));
-    if (record.destination) node.append(element("code", record.destination));
-    const item = status.targets.find(entry => entry.path === `${status.root.replace(/\/$/, "")}/${record.target}`);
-    if (item && !["unsupported", "unreadable", "circular"].includes(item.status)) {
-      const actions = element("div", undefined, "bar");
-      actions.append(button(record.kind === "created" ? "Undo creation" : "Restore", async () => {
-        const latest = (await api("/api/status")).targets.find(entry => entry.id === item.id);
-        const destination = record.destination ? ` at ${record.destination}` : "";
-        if (!latest) throw new Error("This file is no longer managed. Re-enable it before restoring.");
-        if (record.destination && latest.destination !== record.destination) {
-          throw new Error("The link no longer points to the destination in this backup.");
-        }
-        if (!confirm(`Restore ${item.label}${destination} from this backup?`)) return;
-        const result = await api("/api/restore", {id: item.id, backup: record.id, expected_path: item.path,
-          approved_destination: record.destination || undefined});
-        if (generation !== currentGeneration) return;
-        await refresh();
-        saved(result, "Restored");
-      }));
-      node.append(actions);
-    }
-    panel.append(node);
+  if (!backups.length) {
+    panel.append(element("p", "No backups yet. DotPort creates backups before replacing configuration files."));
+    return;
   }
+
+  const search = element("input");
+  search.type = "search";
+  search.placeholder = "Name or path";
+  panel.append(field("Search backups", search));
+  const results = element("div", undefined, "backup-groups");
+  const empty = element("p", "No backups match your search.");
+  empty.setAttribute("role", "status");
+
+  const groups = new Map();
+  for (const record of backups) {
+    if (!groups.has(record.target)) {
+      const group = card(record.label);
+      const metadata = element("div", undefined, "backup-metadata");
+      if (record.target) metadata.append(element("code", record.target));
+      if (record.category) metadata.append(element("span", record.category));
+      if (record.registration_status === "disabled") metadata.append(element("span", "Management disabled"));
+      if (!record.registration && record.target) metadata.append(element("span", "Not registered"));
+      const versions = element("ul", undefined, "backup-versions");
+      group.append(metadata, versions);
+      results.append(group);
+      groups.set(record.target, {group, versions, query: [record.label, record.target, record.path].join(" ").toLowerCase()});
+    }
+    const version = element("li", undefined, "backup-version");
+    const details = element("div", undefined, "backup-metadata");
+    details.append(backupTime(record), element("code", record.id));
+    const reason = backupReasons[record.reason];
+    if (reason) details.append(element("span", reason));
+    if (record.kind === "created") details.append(element("span", "Undo record"));
+    if (record.kind === "invalid") details.append(element("span", "Invalid or damaged backup"));
+    if (record.destination) details.append(element("code", record.destination));
+    version.append(details);
+    if (record.registration) {
+      const label = record.registration_status === "disabled" ? "Preview"
+        : record.kind === "created" ? "Undo creation" : "Restore";
+      version.append(button(label, () => reviewBackup(record, currentGeneration)));
+    }
+    groups.get(record.target).versions.append(version);
+  }
+
+  search.addEventListener("input", () => {
+    const query = search.value.trim().toLowerCase();
+    let found = false;
+    for (const item of groups.values()) {
+      item.group.hidden = !item.query.includes(query);
+      found ||= !item.group.hidden;
+    }
+    empty.hidden = found;
+  });
+  empty.hidden = true;
+  panel.append(results, empty);
 }
 
 function confirmDestination(label, path, verb) {

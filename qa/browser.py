@@ -614,7 +614,9 @@ def check_registration(browser, root, out, engine, theme):
         assert custom.read_text() == '{"fixture": 2}\n'
         nav = page.get_by_role("navigation", name="Primary")
         nav.get_by_role("button", name="Backups").click()
-        expect(page.get_by_role("heading", name=custom.name, exact=True)).to_be_visible()
+        expect(page.get_by_role("heading", name="Personal fixture", exact=True)).to_be_visible()
+        expect(page.get_by_text(custom.name, exact=True)).to_be_visible()
+        expect(page.get_by_text("Management disabled", exact=True)).to_be_visible()
         expect(page.get_by_role("button", name="Restore", exact=True)).to_have_count(0)
         nav.get_by_role("button", name="Config Files").click()
         tab("Discovered").click()
@@ -888,6 +890,86 @@ def check_import_registration(browser, root):
     print("PASS: v2 custom registration, alternate path, re-enablement and cancellation")
 
 
+def check_backup_recovery(browser, root, out, theme):
+    root.mkdir()
+    ini = root / ".dotport" / "config.ini"
+    ini.parent.mkdir(mode=0o700)
+    ini.write_text(f"[ui]\ntheme = {theme}\n")
+    store = ConfigStore(root)
+    alias = root / ".aliases"
+    alias.write_bytes(b"# Original aliases\r\nalias ll='ls -l'  \r\n")
+    store.registry.add("tool", ".config/tool/settings.ini", name="Tool preferences", category="Editors")
+    store.registry.add("disabled", ".disabled", name="Dormant preferences", category="Custom")
+
+    with running_server(root) as url, browser.new_context(viewport={"width": 1280, "height": 900}) as context:
+        page = context.new_page()
+        errors, external = monitor(page, url)
+        page.goto(url)
+        nav = page.get_by_role("navigation", name="Primary")
+        nav.get_by_role("button", name="Backups").click()
+        expect(page.get_by_text("No backups yet.", exact=False)).to_be_visible()
+        first = store.backup(".aliases")
+        store.write_result(".aliases", b"# Revised aliases\r\n", reason="edit")
+        second = store.backup(".aliases")
+        store.write(".config/tool/settings.ini", b"[fixture]\r\noption = true\r\n", create_parents=True)
+        store.backup(".config/tool/settings.ini")
+        (root / ".config/tool/settings.ini").unlink()
+        store.write(".disabled", b"# Archived disabled file\n")
+        store.backup(".disabled")
+        store.registry.set_enabled("disabled", False)
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        search = page.get_by_role("searchbox", name="Search backups")
+        expect(search).to_be_visible()
+        group = page.locator(".backup-groups article").filter(has=page.get_by_role("heading", name="Shared aliases"))
+        expect(group.locator("li").first).to_contain_text(second)
+        expect(group.locator("time")).to_have_count(3)
+        expect(group.get_by_text("Before save", exact=True)).to_be_visible()
+        expect(page.get_by_text("Management disabled", exact=True)).to_be_visible()
+        page.screenshot(path=out / f"m07c-{theme}-inventory.png", full_page=True, animations="disabled")
+
+        search.fill("Tool preferences")
+        expect(page.locator(".backup-groups article:visible")).to_have_count(1)
+        search.fill(".config/tool/settings.ini")
+        expect(page.get_by_role("heading", name="Tool preferences")).to_be_visible()
+        expect(group).not_to_be_visible()
+        search.fill("not-a-configuration")
+        expect(page.get_by_text("No backups match your search.")).to_be_visible()
+        search.fill("")
+
+        group.locator("li").filter(has_text=first).get_by_role("button", name="Restore", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Review backup")
+        expect(dialog.get_by_label("Backup contents")).to_contain_text("Original aliases")
+        expect(dialog.get_by_text(first, exact=True)).to_be_visible()
+        expect(dialog.get_by_text(str(alias), exact=True)).to_be_visible()
+        expect(dialog.get_by_text("DotPort will back up the current file before changing it.")).to_be_visible()
+        page.screenshot(path=out / f"m07c-{theme}-restore-preview.png", animations="disabled")
+        dialog.get_by_role("button", name="Cancel", exact=True).click()
+        assert alias.read_bytes() == b"# Revised aliases\r\n"
+        group.locator("li").filter(has_text=first).get_by_role("button", name="Restore", exact=True).click()
+        dialog.get_by_role("button", name="Confirm restore", exact=True).click()
+        expect(page.locator("#message")).to_contain_text("Restored. Backup:")
+        assert alias.read_bytes() == b"# Original aliases\r\nalias ll='ls -l'  \r\n"
+        expect(group.locator("li").first).to_contain_text("Before restore")
+        expect(group.locator("time")).to_have_count(4)
+        page.set_viewport_size({"width": 320, "height": 844})
+        page.get_by_role("button", name="Preview", exact=True).click()
+        expect(dialog.get_by_label("Backup contents")).to_contain_text("Archived disabled file")
+        expect(dialog.get_by_text("Re-enable this configuration before restoring.")).to_be_visible()
+        expect(dialog.get_by_role("button", name="Confirm restore")).to_have_count(0)
+        bounds = dialog.bounding_box()
+        assert bounds and 0 <= bounds["x"] and bounds["x"] + bounds["width"] <= 320
+        dialog.get_by_role("button", name="Cancel", exact=True).click()
+        tool = page.locator(".backup-groups article").filter(has=page.get_by_role("heading", name="Tool preferences"))
+        tool.get_by_role("button", name="Restore", exact=True).click()
+        expect(dialog.get_by_text("The destination file will be recreated.")).to_be_visible()
+        dialog.get_by_role("button", name="Confirm restore", exact=True).click()
+        expect(page.locator("#message")).to_contain_text("Restored.")
+        assert (root / ".config/tool/settings.ini").read_bytes() == b"[fixture]\r\noption = true\r\n"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors and not external, (errors, external)
+    print(f"PASS ({theme}): backup inventory, search, preview, confirm, disabled and missing recovery")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", type=Path)
@@ -938,6 +1020,7 @@ def main():
             check_registration(browser, Path(folder) / "registry-native", out, "native", "dark")
             for theme in ("light", "dark"):
                 check_transfer_selection(browser, Path(folder) / f"transfer-{theme}", out, theme)
+                check_backup_recovery(browser, Path(folder) / f"backups-{theme}", out, theme)
             check_import_registration(browser, Path(folder) / "portable-registration")
         finally:
             browser.close()

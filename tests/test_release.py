@@ -384,6 +384,131 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request("/api/import/apply", {"bundle": bundle, **preview}, self.headers)[0], 200)
         self.assertEqual(self.store.read(".aliases"), b"# first\n")
 
+    def test_grouped_inventory_matches_cli_with_legacy_disabled_missing_and_orphaned_backups(self):
+        legacy = legacy_backup(self.root)
+        os.utime(self.root / ".dotport-backups" / f"{legacy}.json", (1, 1))
+        self.store.registry.add("custom", "prefs.ini", name="Example preferences", category="Tools")
+        self.store.write("prefs.ini", b"# synthetic\n")
+        disabled = self.store.backup("prefs.ini")
+        self.store.registry.set_enabled("custom", False)
+        (self.root / "prefs.ini").unlink()
+        (self.root / ".aliases").write_bytes(b"# current\r\n")
+        newest = self.store.backup(".aliases")
+        (self.root / "orphan.conf").write_bytes(b"# old\n")
+        orphan = self.store.backup("orphan.conf")
+        code, payload, _ = self.request("/api/backups")
+        self.assertEqual(code, 200)
+        rows = payload["backups"]
+        self.assertEqual([item["id"] for item in rows], [orphan, newest, legacy, disabled])
+        self.assertEqual(rows[1]["reason"], "manual")
+        self.assertNotIn("reason", rows[2])
+        self.assertEqual(rows[2]["time"], 1)
+        self.assertEqual((rows[3]["label"], rows[3]["category"], rows[3]["registration_status"]),
+                         ("Example preferences", "Tools", "disabled"))
+        self.assertEqual(rows[0]["registration_status"], "unregistered")
+        for filter_args, expected in (([], [orphan, newest, legacy, disabled]), (["custom"], [disabled])):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main(["--root", str(self.root), "backups", *filter_args]), 0)
+            self.assertEqual([line.split()[0] for line in output.getvalue().splitlines()], expected)
+        code, preview, _ = self.request("/api/restore/preview", {"id": "custom", "backup": disabled}, self.headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(preview["content"], "# synthetic\n")
+        self.assertIsNone(preview["revision"])
+        self.assertIn("Re-enable", preview["error"])
+        self.assertEqual(self.request("/api/restore", {"id": "custom", "backup": disabled}, self.headers)[0], 400)
+
+    def test_preview_restore_is_read_only_and_rejects_stale_or_wrong_version(self):
+        initial = b"\xef\xbb\xbf# original  \r\n"
+        path = self.root / ".aliases"
+        path.write_bytes(initial)
+        old = self.store.backup(".aliases")
+        path.write_bytes(b"middle\r\n")
+        middle = self.store.backup(".aliases")
+        request = {"id": "alias", "backup": old}
+        self.assertEqual(self.request("/api/restore/preview", request, {})[0], 403)
+        code, review, _ = self.request("/api/restore/preview", request, self.headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(review["content"].encode(), initial)
+        self.assertEqual(review["destination"], str(path))
+        self.assertTrue(review["exists"])
+        self.assertEqual(path.read_bytes(), b"middle\r\n")
+        self.assertEqual(len(self.store.backups()), 2)
+        confirmed = {**request, "revision": review["revision"]}
+        self.assertEqual(self.request("/api/restore", {**confirmed, "backup": middle}, self.headers)[0], 400)
+        path.write_bytes(b"newest")
+        self.assertEqual(self.request("/api/restore", confirmed, self.headers)[0], 400)
+        self.assertEqual(path.read_bytes(), b"newest")
+        self.assertEqual(len(self.store.backups()), 2)
+        _, review, _ = self.request("/api/restore/preview", request, self.headers)
+        code, result, _ = self.request("/api/restore", {**request, "revision": review["revision"]}, self.headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(path.read_bytes(), initial)
+        record, = [record for record in self.store.backups() if record["reason"] == "restore"]
+        self.assertEqual(record["id"], result["backup"])
+        self.assertEqual(self.store.preview_backup(".aliases", record["id"])[1], b"newest")
+        self.assertEqual({row["id"] for row in self.store.backups()}, {old, middle, result["backup"]})
+
+    def test_reviewed_restore_recreates_missing_parents_only_on_apply(self):
+        path = self.root / ".config/git/config"
+        self.store.write(".config/git/config", b"# archived\n", create_parents=True)
+        backup = self.store.backup(".config/git/config")
+        path.unlink()
+        path.parent.rmdir()
+        path.parent.parent.rmdir()
+        request = {"id": "git-xdg", "backup": backup}
+        code, review, _ = self.request("/api/restore/preview", request, self.headers)
+        self.assertEqual(code, 200)
+        self.assertFalse(review["exists"])
+        self.assertFalse(path.parent.exists())
+        code, result, _ = self.request("/api/restore", {**request, "revision": review["revision"]}, self.headers)
+        self.assertEqual(code, 200)
+        self.assertIsNone(result["backup"])
+        self.assertEqual(path.read_bytes(), b"# archived\n")
+
+    def test_template_and_editor_require_verified_backup_before_replacement(self):
+        path = self.root / ".aliases"
+        original = b"# existing editor text\r\n"
+        path.write_bytes(original)
+        data = {"id": "alias", "revision": flow.revision(original), "content": "# edited\n"}
+        with patch.object(self.store, "_load_backup", side_effect=ConfigError("Backup verification failed")):
+            for route in ("/api/save", "/api/template"):
+                code, payload, _ = self.request(route, data, self.headers)
+                self.assertEqual(code, 400)
+                self.assertIn("Backup verification failed", payload["error"])
+                self.assertEqual(path.read_bytes(), original)
+        code, saved, _ = self.request("/api/template", data, self.headers)
+        self.assertEqual(code, 200)
+        backup = next(row for row in self.store.backups() if row["id"] == saved["backup"])
+        self.assertEqual(backup["reason"], "template")
+        self.assertEqual(self.store.preview_backup(".aliases", backup["id"])[1], original)
+
+    def test_linked_backup_preview_requires_exact_approval_and_rejects_retargeting(self):
+        with TemporaryDirectory() as external:
+            old_path = Path(external) / "old"
+            new_path = Path(external) / "new"
+            old_path.write_bytes(b"# archive")
+            new_path.write_bytes(b"# unchanged")
+            link = self.root / ".aliases"
+            link.symlink_to(old_path)
+            backup = self.store.backup(".aliases", approved=str(old_path))
+            old_path.write_bytes(b"# current")
+            request = {"id": "alias", "backup": backup}
+            _, review, _ = self.request("/api/restore/preview", request, self.headers)
+            self.assertTrue(review["approval_required"])
+            self.assertEqual(review["content"], "# archive")
+            self.assertIsNone(review["revision"])
+            approved = {**request, "approved_destination": str(old_path)}
+            _, review, _ = self.request("/api/restore/preview", approved, self.headers)
+            self.assertFalse(review["approval_required"])
+            self.assertIsNotNone(review["revision"])
+            link.unlink()
+            link.symlink_to(new_path)
+            self.assertEqual(self.request("/api/restore", {**approved, "revision": review["revision"]},
+                                          self.headers)[0], 400)
+            self.assertEqual(old_path.read_bytes(), b"# current")
+            self.assertEqual(new_path.read_bytes(), b"# unchanged")
+
     def test_missing_configuration_opens_empty_and_can_create(self):
         route = "/api/config/vscode"
         status, opened, _ = self.request(route)

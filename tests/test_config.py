@@ -32,6 +32,27 @@ class ConfigStoreTest(unittest.TestCase):
         self.assertIsNone(self.store.write(".gitconfig", b""))
         self.assertEqual(list(self.state.iterdir()), [])
 
+    def test_failed_restore_preserves_current_contents_and_previous_versions(self):
+        self.target.write_bytes(b"\xffsaved\r\n")
+        archived = self.store.backup(".gitconfig")
+        self.target.write_bytes(b"current\r\n")
+        review, content = self.store.preview_backup(".gitconfig", archived)
+        self.assertEqual(content, b"\xffsaved\r\n")
+        with patch.object(self.store, "_record", side_effect=OSError("backup unavailable")):
+            with self.assertRaisesRegex(OSError, "backup unavailable"):
+                self.store.restore(".gitconfig", archived, reviewed=review["revision"])
+        self.assertEqual(self.target.read_bytes(), b"current\r\n")
+        self.assertEqual([row["id"] for row in self.store.backups()], [archived])
+        with patch("dotport.config.os.replace", side_effect=OSError("replacement unavailable")):
+            with self.assertRaisesRegex(OSError, "replacement unavailable"):
+                self.store.restore(".gitconfig", archived, reviewed=review["revision"])
+        self.assertEqual(self.target.read_bytes(), b"current\r\n")
+        undo, old = self.store.backups()
+        self.assertEqual((undo["reason"], old["id"]), ("restore", archived))
+        self.assertEqual(self.store.preview_backup(".gitconfig", undo["id"])[1], b"current\r\n")
+        self.store.restore(".gitconfig", archived)
+        self.assertEqual(self.target.read_bytes(), b"\xffsaved\r\n")
+
     def test_overwrite_restore_and_undo_restore(self):
         self.target.write_bytes(b"\xfforiginal")
         self.target.chmod(0o640)

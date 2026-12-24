@@ -12,6 +12,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+from time import time
 from uuid import uuid4
 
 from pali import getLogger
@@ -384,11 +385,13 @@ class ConfigStore:
         return self._read_location(parts, location, limit)
 
     def _record(self, state: int, snapshot: dict) -> str:
+        snapshot["created_at"] = time()
         backup_id = uuid4().hex
         _replace(state, backup_id + ".json", json.dumps(snapshot).encode(), 0o600, None, no_replace=True)
         return backup_id
 
-    def _snapshot(self, state: int, parts: tuple[str, ...], file: _File, location: _Location) -> str:
+    def _snapshot(self, state: int, parts: tuple[str, ...], file: _File, location: _Location,
+                  reason=None) -> str:
         record = {
             "version": 1,
             "target": "/".join(parts),
@@ -398,6 +401,8 @@ class ConfigStore:
         }
         if location.binding is not None:
             record.update(version=3, binding=location.binding, destination=str(location.path))
+        if reason is not None:
+            record["reason"] = reason
         backup_id = self._record(state, record)
         saved, data = self._load_backup(state, backup_id)
         if saved != record or data != file.data:
@@ -429,7 +434,7 @@ class ConfigStore:
             if type(mode) is not int or not 0 <= mode <= 0o777 or revision(data) != record["sha256"]:
                 raise ValueError
             return record, data
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, RecursionError) as exc:
             raise ConfigError("Invalid or damaged backup") from exc
 
     def backups(self) -> list[dict]:
@@ -441,18 +446,27 @@ class ConfigStore:
                     if not re.fullmatch(r"[a-f0-9]{32}\.json", name):
                         continue
                     backup_id = name[:-5]
-                    info = os.stat(name, dir_fd=state, follow_symlinks=False)
+                    try:
+                        info = os.stat(name, dir_fd=state, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
                     try:
                         record, data = self._load_backup(state, backup_id)
                     except (ConfigError, OSError):
                         records.append({"id": backup_id, "target": None, "kind": "invalid", "time": info.st_mtime})
                     else:
-                        records.append({"id": backup_id, "target": record["target"],
-                                        "kind": "created" if data is None else "file", "time": info.st_mtime,
-                                        "destination": record.get("destination")})
+                        created = record.get("created_at")
+                        if type(created) not in (float, int) or not 0 <= created < 253402300799:
+                            created = info.st_mtime
+                        item = {"id": backup_id, "target": record["target"],
+                                "kind": "created" if data is None else "file", "time": created,
+                                "destination": record.get("destination")}
+                        if record.get("reason") in ("manual", "edit", "import", "template", "restore"):
+                            item["reason"] = record["reason"]
+                        records.append(item)
         except FileNotFoundError:
             pass
-        return sorted(records, key=lambda item: item["time"], reverse=True)
+        return sorted(records, key=lambda item: (item["time"], item["id"]), reverse=True)
 
     def backup(self, target: str, *, approved=None, expected=_UNSET) -> str:
         """Save the selected file privately and return its unique backup ID."""
@@ -468,7 +482,7 @@ class ConfigStore:
                     raise FileNotFoundError(target)
                 if expected is not _UNSET and expected != location.revision(file.data):
                     raise ConfigError("Configuration changed since it was opened; reload before backing it up")
-                backup_id = self._snapshot(state, parts, file, location)
+                backup_id = self._snapshot(state, parts, file, location, "manual")
         _LOG.info("Configuration backup created")
         return backup_id
 
@@ -479,7 +493,7 @@ class ConfigStore:
                                  track_creation=track_creation, approved=approved)["backup"]
 
     def write_result(self, target: str, data: bytes, *, expected=_UNSET, create_parents=False,
-                     track_creation=False, approved=None):
+                     track_creation=False, approved=None, reason=None):
         """Save bytes and return metadata for the exact version that was saved."""
         parts = _parts(target)
         location = self._access(parts, approved)
@@ -503,12 +517,17 @@ class ConfigStore:
                 return result
             backup_id = None
             if current:
-                backup_id = self._snapshot(state, parts, current, location)
+                backup_id = self._snapshot(state, parts, current, location, reason)
             elif track_creation:
-                backup_id = self._record(state, {
+                record = {
                     "version": 2, "target": "/".join(parts), "absent": True,
                     "created_sha256": revision(data),
-                })
+                }
+                if reason is not None:
+                    record["reason"] = reason
+                backup_id = self._record(state, record)
+                if self._load_backup(state, backup_id) != (record, None):
+                    raise ConfigError("Backup verification failed; configuration was not created")
             mode = stat.S_IMODE(current.info.st_mode) if current else 0o600
             try:
                 _replace(directory, name, data, mode, current,
@@ -518,31 +537,81 @@ class ConfigStore:
                 raise
             return {**result, "backup": backup_id}
 
-    def restore(self, target: str, backup_id: str, *, approved=None) -> str | None:
+    def _restore_location(self, parts, record, approved):
+        location = self._access(parts, approved, restore_link=record.get("version") == 3)
+        if location.binding != record.get("binding") or (
+            location.binding is not None and str(location.path) != record["destination"]
+        ):
+            raise ConfigError("Backup destination does not match the current configuration link")
+        return location
+
+    def _backup_for_target(self, state, parts, backup_id):
+        record, data = self._load_backup(state, backup_id)
+        if record["target"] != "/".join(parts):
+            raise ConfigError("This backup belongs to a different target")
+        return record, data
+
+    @staticmethod
+    def _backup_revision(record):
+        metadata = {key: value for key, value in record.items() if key != "data"}
+        return revision(json.dumps(metadata, sort_keys=True).encode("ascii"))
+
+    def _restore_revision(self, backup_id, record, location, current):
+        return revision(json.dumps([
+            backup_id, self._backup_revision(record), str(location.path), location.binding,
+            _signature(current), revision(current.data) if current else None,
+        ], sort_keys=True).encode("ascii"))
+
+    def preview_backup(self, target: str, backup_id: str, *, approved=None, inspect_destination=True):
+        """Read the exact archived bytes and optionally bind a restore to the current file."""
+        parts = _parts(target)
+        with self._state(create=False) as state:
+            record, data = self._backup_for_target(state, parts, backup_id)
+            destination = record.get("destination") or str(self.root.joinpath(*parts))
+            result = {"destination": destination, "revision": None, "exists": None,
+                      "error": None, "approval_required": False, "backup_revision": self._backup_revision(record)}
+            if inspect_destination:
+                try:
+                    location = self._restore_location(parts, record, approved)
+                    current = None
+                    if location.status != "missing":
+                        with self._open_location(location) as (directory, name):
+                            current = _read(directory, name)
+                            self._check_location(parts, location, directory)
+                    if data is None and current and revision(current.data) != record["created_sha256"]:
+                        raise ConfigError("Created file has changed; refusing to remove it")
+                    result.update(exists=current is not None,
+                                  revision=self._restore_revision(backup_id, record, location, current))
+                except (ConfigError, OSError) as exc:
+                    result.update(error=str(exc), approval_required=(
+                        record.get("version") == 3 and approved is None
+                        and str(exc) == f"Explicit approval required for destination: {destination}"
+                    ))
+            return result, data
+
+    def restore(self, target: str, backup_id: str, *, approved=None, reviewed=_UNSET) -> str | None:
         """Restore the recorded destination or undo a DotPort-created regular file."""
         parts = _parts(target)
         with self._state(create=False) as state:
-            record, data = self._load_backup(state, backup_id)
-            if record["target"] != "/".join(parts):
-                raise ConfigError("This backup belongs to a different target")
-            location = self._access(parts, approved, restore_link=record.get("version") == 3)
-            if location.binding != record.get("binding") or (
-                location.binding is not None and str(location.path) != record["destination"]
-            ):
-                raise ConfigError("Backup destination does not match the current configuration link")
+            record, data = self._backup_for_target(state, parts, backup_id)
+            location = self._restore_location(parts, record, approved)
             if data is None and location.status == "missing":
+                if reviewed is not _UNSET and reviewed != self._restore_revision(backup_id, record, location, None):
+                    raise ConfigError("Backup or destination changed; preview again before restoring")
                 _LOG.info("Restore needed no changes")
                 return None
             with self._open_location(location, create=data is not None) as (directory, name):
                 current = _read(directory, name)
                 self._check_location(parts, location, directory)
+                if reviewed is not _UNSET and reviewed != self._restore_revision(backup_id, record, location, current):
+                    raise ConfigError("Backup or destination changed; preview again before restoring")
                 if data is None:
                     if current is None:
                         _LOG.info("Restore needed no changes")
                         return None
                     if revision(current.data) != record["created_sha256"]:
                         raise ConfigError("Created file has changed; refusing to remove it")
-                    previous = self._snapshot(state, parts, current, location)
+                    previous = self._snapshot(state, parts, current, location, "restore")
                     if _signature(_read(directory, name)) != _signature(current):
                         raise ConfigError("File changed during restore; retry after reviewing it")
                     self._check_location(parts, location, directory)
@@ -554,7 +623,7 @@ class ConfigStore:
                 if current is not None and current.data == data and stat.S_IMODE(current.info.st_mode) == mode:
                     _LOG.info("Restore needed no changes")
                     return None
-                previous = self._snapshot(state, parts, current, location) if current else None
+                previous = self._snapshot(state, parts, current, location, "restore") if current else None
                 _replace(directory, name, data, mode, current,
                          lambda: self._check_location(parts, location, directory))
                 _LOG.info("Configuration restored")

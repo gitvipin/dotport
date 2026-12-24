@@ -180,10 +180,7 @@ class _Handler(BaseHTTPRequestHandler):
                                  "max_bytes": config.max_bytes,
                                  "backup_count": config.backup_count})
             elif route == "/api/backups":
-                supported = {entry.target.path for entry in self.server.store.registry.registrations().values()}
-                backups = [item for item in self.server.store.backups()
-                           if item["target"] is None or item["target"] in supported]
-                self._json(200, {"backups": backups})
+                self._json(200, {"backups": flow.backup_inventory(self.server.store)})
             elif route.startswith("/api/config/"):
                 self._json(200, flow.inspect(self.server.store, route.removeprefix("/api/config/")))
             else:
@@ -270,24 +267,29 @@ class _Handler(BaseHTTPRequestHandler):
                 return {"registered": data["id"]}
             return {"results": flow.apply(store, bundle, data["plan"], selected=data.get("selected"),
                                           approvals=approvals)}
-        if route not in ("/api/open", "/api/save", "/api/template", "/api/backup", "/api/restore"):
+        if route not in ("/api/open", "/api/save", "/api/template", "/api/backup",
+                         "/api/restore", "/api/restore/preview"):
             return None
         key = data["id"]
         expected_path = data.get("expected_path")
-        path = flow.target(store, key, expected_path=expected_path).path
         approved = data.get("approved_destination")
         if approved is not None and not isinstance(approved, str):
             raise ConfigError("Expected the exact approved destination")
+        if route == "/api/restore/preview":
+            return flow.preview_restore(store, key, data["backup"], approved=approved,
+                                        expected_path=expected_path)
+        path = flow.target(store, key, expected_path=expected_path).path
         if route == "/api/open":
             return flow.inspect(store, key, approved=approved)
         if route == "/api/backup":
             options = {"expected": data["revision"]} if "revision" in data else {}
             return {"backup": store.backup(path, approved=approved, **options)}
         if route == "/api/restore":
-            return {"backup": store.restore(path, data["backup"], approved=approved)}
+            options = {"reviewed": data["revision"]} if "revision" in data else {}
+            return {"backup": store.restore(path, data["backup"], approved=approved, **options)}
         content = flow.template(store, key) if route == "/api/template" else data["content"]
         return flow.save_result(store, key, content, data["revision"], approved=approved,
-                                expected_path=expected_path)
+                                expected_path=expected_path, reason="template" if route == "/api/template" else "edit")
 
 
 class DotPortServer(ThreadingHTTPServer):

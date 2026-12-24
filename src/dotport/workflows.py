@@ -47,6 +47,47 @@ def inventory(store):
     return items
 
 
+def backup_inventory(store, key=None):
+    """Group records by original path, with newest versions and groups first."""
+    registrations = store.registry.registrations()
+    if key is not None and key not in registrations:
+        raise ConfigError("Unknown registration ID; use dotport files list")
+    by_path = {entry.target.path: (id_, entry) for id_, entry in registrations.items()}
+    groups = {}
+    for record in store.backups():
+        path = record["target"]
+        id_, registration = by_path.get(path, (None, None))
+        if key is not None and id_ != key:
+            continue
+        label = registration.target.label if registration else path or "Unreadable backup"
+        category = registration.target.category if registration else None
+        status = ("enabled" if registration.enabled else "disabled") if registration else "unregistered"
+        groups.setdefault(path, []).append({
+            **record, "registration": id_, "label": label, "category": category, "registration_status": status,
+            "path": str(store.root / path) if path is not None else None,
+        })
+    return [record for group in groups.values() for record in group]
+
+
+def preview_restore(store, key, backup_id, *, approved=None, expected_path=None):
+    registration = store.registry.registrations().get(key)
+    if registration is None or (expected_path is not None
+                                and expected_path != str(store.root / registration.target.path)):
+        raise ConfigError("Configuration registration changed; refresh and retry")
+    details, data = store.preview_backup(registration.target.path, backup_id, approved=approved,
+                                         inspect_destination=registration.enabled)
+    if not registration.enabled:
+        details["error"] = "Re-enable this configuration before restoring."
+    if data is None:
+        return {**details, "content": None, "encoding": None, "size": None, "truncated": False}
+    excerpt = data[:MAX_TEXT]
+    text = excerpt.decode("utf-8", errors="surrogateescape")
+    binary = any((ord(char) < 32 and char not in "\t\n\r") or 0xDC80 <= ord(char) <= 0xDCFF
+                 for char in text)
+    return {**details, "content": excerpt.hex(" ") if binary else text,
+            "encoding": "hex" if binary else "utf-8", "size": len(data), "truncated": len(data) > len(excerpt)}
+
+
 def inspect(store, key, *, approved=None, expected_path=None, **options):
     item = target(store, key, expected_path=expected_path)
     details, data, version = store.inspect(item.path, limit=MAX_TEXT, approved=approved, **options)
@@ -78,15 +119,15 @@ def text_bytes(content):
     return data
 
 
-def save(store, key, content, expected, *, approved=None, expected_path=None):
+def save(store, key, content, expected, *, approved=None, expected_path=None, reason="edit"):
     return save_result(store, key, content, expected, approved=approved,
-                       expected_path=expected_path)["backup"]
+                       expected_path=expected_path, reason=reason)["backup"]
 
 
-def save_result(store, key, content, expected, *, approved=None, expected_path=None):
+def save_result(store, key, content, expected, *, approved=None, expected_path=None, reason="edit"):
     item = target(store, key, expected_path=expected_path)
     saved = store.write_result(item.path, text_bytes(content), expected=expected,
-                               create_parents=True, track_creation=True, approved=approved)
+                               create_parents=True, track_creation=True, approved=approved, reason=reason)
     if saved["backup"] is not None:
         _LOG.info("Configuration saved with recovery snapshot: %s", key)
     else:
@@ -410,7 +451,7 @@ def apply(store, bundle, reviewed, *, selected=None, approvals=None):
             backup = None
             if item["action"] != "unchanged":
                 backup = save(store, key, bundle["configurations"][key]["text"], item["revision"],
-                              approved=item["approved_destination"], expected_path=item["path"])
+                              approved=item["approved_destination"], expected_path=item["path"], reason="import")
         except (ConfigError, OSError) as exc:
             log_failure(_LOG, logging.WARNING, "Import save", exc)
             results.append({"id": key, "action": "failed", "backup": getattr(exc, "backup", None),
