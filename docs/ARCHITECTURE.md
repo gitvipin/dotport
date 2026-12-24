@@ -82,7 +82,24 @@ enabled flag. None of these endpoints writes configuration contents or grants
 direct filesystem reads. File creation remains an explicit save or template
 operation for an enabled registration.
 
-ZIPs carry one `dotport.json` entry. The archive module bounds physical and uncompressed sizes, validates the member and compression type, and reads the entry without extraction. The same manifest parser and transfer workflows are used for CLI ZIPs, legacy directory manifests and browser uploads. Enabled local registration IDs are the only inputs to target resolution. Bundles cannot add or modify registrations. Review revisions (including link bindings), approved paths, and incoming digests are local plan data, not portable metadata. Apply rechecks the plan before writing and uses the same guarded save path as the editor. Each selected file reports its own outcome; an import is not a transaction.
+New ZIPs carry a v2 `manifest.json` plus the exact contents of selected files under
+`files/<root-relative path>`. Legacy v1 ZIP, directory, and standalone JSON
+manifests still work. The archive reader bounds physical and uncompressed
+sizes, rejects malformed or colliding member names and unsupported file
+types, and reads members without extraction. The transfer workflow verifies
+each manifest entry against its bytes and applies the UTF-8 and credential
+checks shared with legacy imports.
+
+Only enabled local registrations authorize writes. For an unknown ID, import
+preview shows the archive metadata as a suggestion; an explicit registration
+action persists user-reviewed metadata without opening the destination for
+writing. Disabled registrations require explicit re-enablement. Review
+revisions (including link bindings), approvals, and incoming digests are local
+plan data, not portable restore instructions. Apply rechecks the plan before
+writing and uses the same guarded save path as the editor. Existing-file
+snapshots are published without replacement and read back and verified before
+publishing the replacement file. Each selected file reports its own outcome;
+an import is not a transaction.
 
 See the [migration guide](MIGRATION.md) for the format and the [privacy guide](PRIVACY.md) for security boundaries.
 

@@ -211,7 +211,7 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(lengths[0])
             route = urlsplit(self.path).path
             limit = flow.MAX_BUNDLE + 65536
-            if route in ("/api/import/preview", "/api/import/apply"):
+            if route in ("/api/import/preview", "/api/import/apply", "/api/import/register"):
                 limit = 4 * ((archive.MAX_ARCHIVE + 2) // 3) + 256 * 1024
             if not 0 < length <= limit:
                 self._json(413, {"error": "Request exceeds the allowed size"})
@@ -239,12 +239,15 @@ class _Handler(BaseHTTPRequestHandler):
             return {"items": items, "review": flow.export_revisions(items)}
         if route in ("/api/export", "/api/export/zip"):
             review = data.get("review")
+            options = {"approvals": data.get("approvals"), "reviewed": review}
             if route == "/api/export/zip" and not isinstance(review, list):
                 raise ConfigError("Review the export selection before downloading")
-            bundle = flow.export_bundle(store, data["ids"], approvals=data.get("approvals"), reviewed=review)
-            manifest = flow.bundle_bytes(bundle)
-            return archive.pack(manifest) if route.endswith("/zip") else bundle
-        if route in ("/api/import/preview", "/api/import/apply"):
+            if route.endswith("/zip"):
+                return flow.export_zip(store, data["ids"], **options)
+            bundle = flow.export_bundle(store, data["ids"], **options)
+            flow.bundle_bytes(bundle)  # Enforce the legacy manifest size limit.
+            return bundle
+        if route in ("/api/import/preview", "/api/import/apply", "/api/import/register"):
             if "upload" in data:
                 try:
                     uploaded = base64.b64decode(data["upload"], validate=True)
@@ -254,12 +257,17 @@ class _Handler(BaseHTTPRequestHandler):
                     uploaded = archive.unpack(uploaded)
                 elif data.get("kind") != "json":
                     raise ConfigError("Select a .zip archive or dotport.json manifest")
-                bundle = flow.parse_bundle(uploaded)
+                bundle = flow.decode_bundle(uploaded)
             else:
                 bundle = data["bundle"]  # Legacy JSON clients.
+                flow.require_legacy_bundle(bundle)
             approvals = data.get("approvals")
             if route.endswith("/preview"):
                 return {"plan": flow.preview(store, bundle, approvals=approvals)}
+            if route.endswith("/register"):
+                flow.register_import(store, bundle, data["id"], proposal=data.get("proposal"),
+                                     enable_path=data.get("enable_path"), approvals=approvals)
+                return {"registered": data["id"]}
             return {"results": flow.apply(store, bundle, data["plan"], selected=data.get("selected"),
                                           approvals=approvals)}
         if route not in ("/api/open", "/api/save", "/api/template", "/api/backup", "/api/restore"):

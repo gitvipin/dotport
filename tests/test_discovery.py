@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from dotport.catalog import Target, known_targets, targets
-from dotport.config import ConfigError, ConfigStore
+from dotport.config import ConfigError, ConfigStore, revision
 from dotport.discovery import discover_candidates
 from dotport.workflows import export_bundle, inspect, inventory, preview
 
@@ -191,7 +191,10 @@ class DiscoveryTests(unittest.TestCase):
                 inspect(self.store, key)
             with self.assertRaisesRegex(ConfigError, "Unknown configuration ID"):
                 export_bundle(self.store, [key])
-            with self.assertRaisesRegex(ConfigError, "Unknown configuration ID"):
-                preview(self.store, {"format": "dotport", "version": 1, "configurations": {key: {}}})
+            pending, = preview(self.store, {"format": "dotport", "version": 1, "configurations": {
+                key: {"text": "# Synthetic", "sha256": revision(b"# Synthetic")},
+            }})
+            self.assertEqual(pending["action"], "registration-required")
+            self.assertNotIn(key, self.store.registry.active())
         self.assertEqual(set(export_bundle(self.store, ["alias"])["configurations"]), {"alias"})
         self.assertEqual(self.store.backups(), [])

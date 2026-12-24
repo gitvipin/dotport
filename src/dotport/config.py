@@ -116,7 +116,7 @@ def _signature(file: _File | None) -> tuple | None:
 
 
 def _replace(directory: int, name: str, data: bytes, mode: int, expected: _File | None,
-             check_location=None) -> None:
+             check_location=None, *, no_replace=False) -> None:
     temporary = f".dotport-{uuid4().hex}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
@@ -129,7 +129,7 @@ def _replace(directory: int, name: str, data: bytes, mode: int, expected: _File 
             raise ConfigError("File changed during the operation; retry after reviewing it")
         if check_location is not None:
             check_location()
-        if expected is None and check_location is not None:
+        if expected is None and (no_replace or check_location is not None):
             # Do not replace a file or symlink that appeared concurrently.
             os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
             os.unlink(temporary, dir_fd=directory)
@@ -385,7 +385,7 @@ class ConfigStore:
 
     def _record(self, state: int, snapshot: dict) -> str:
         backup_id = uuid4().hex
-        _replace(state, backup_id + ".json", json.dumps(snapshot).encode(), 0o600, None)
+        _replace(state, backup_id + ".json", json.dumps(snapshot).encode(), 0o600, None, no_replace=True)
         return backup_id
 
     def _snapshot(self, state: int, parts: tuple[str, ...], file: _File, location: _Location) -> str:
@@ -398,7 +398,11 @@ class ConfigStore:
         }
         if location.binding is not None:
             record.update(version=3, binding=location.binding, destination=str(location.path))
-        return self._record(state, record)
+        backup_id = self._record(state, record)
+        saved, data = self._load_backup(state, backup_id)
+        if saved != record or data != file.data:
+            raise ConfigError("Backup verification failed; configuration was not replaced")
+        return backup_id
 
     def _load_backup(self, state: int, backup_id: str) -> tuple[dict, bytes | None]:
         if not re.fullmatch(r"[a-f0-9]{32}", backup_id):

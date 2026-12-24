@@ -268,8 +268,8 @@ async function changeRegistration(action, data, destination, feedback) {
   }
 }
 
-function registrationForm(item) {
-  const title = item ? "Edit registration" : "Add File";
+function registrationForm(item, {proposal, register} = {}) {
+  const title = proposal ? "Register File" : item ? "Edit registration" : "Add File";
   const dialog = element("dialog", undefined, "registration-dialog card");
   const heading = element("h2", title);
   heading.id = "registration-title";
@@ -278,24 +278,26 @@ function registrationForm(item) {
   const path = element("input");
   path.required = true;
   path.placeholder = "~/.config/tool/settings.toml";
-  path.value = item?.relative_path ?? "";
+  path.value = proposal?.path ?? item?.relative_path ?? "";
   path.readOnly = Boolean(item);
   const name = element("input");
   name.maxLength = 120;
-  name.value = item?.label ?? "";
+  name.value = proposal?.name ?? item?.label ?? "";
+  name.required = Boolean(proposal);
   const category = element("input");
   category.maxLength = 120;
   category.required = true;
-  category.value = item?.browser_category ?? "Custom";
+  category.value = proposal?.category ?? item?.browser_category ?? "Custom";
   const choices = element("datalist");
   choices.id = "registration-categories";
   choices.append(...categoryChoices().map(value => option(value)));
   category.setAttribute("list", choices.id);
   const syntax = element("select");
   syntax.append(...Object.entries(syntaxTypes).map(([value, label]) => option(value, label)));
-  if (item && !(item.syntax in syntaxTypes)) syntax.append(option(item.syntax));
-  syntax.value = item?.syntax ?? "text";
-  if (!item) path.addEventListener("input", () => {
+  const initialSyntax = proposal?.syntax ?? item?.syntax ?? "text";
+  if (!Object.hasOwn(syntaxTypes, initialSyntax)) syntax.append(option(initialSyntax));
+  syntax.value = initialSyntax;
+  if (!item && !proposal) path.addEventListener("input", () => {
     const portable = path.value.trim().replace(/^~\//, "").replace(/\/$/, "");
     const known = [...status.registrations, ...status.candidates].find(entry => entry.relative_path === portable);
     const basename = portable.split("/").at(-1);
@@ -310,7 +312,7 @@ function registrationForm(item) {
   });
   syntax.addEventListener("change", () => { syntax.dataset.changed = "true"; });
   const actions = element("div", undefined, "bar");
-  const submit = element("button", item ? "Save registration" : "Register file", "primary");
+  const submit = element("button", proposal ? "Register File" : item ? "Save registration" : "Register file", "primary");
   submit.type = "submit";
   const cancel = button("Cancel", () => dialog.close());
   actions.append(submit, cancel);
@@ -320,7 +322,8 @@ function registrationForm(item) {
   form.append(field("File path", path), field("Display name", name), field("Category", category),
     choices, field("Syntax highlighting", syntax), error, actions);
   dialog.append(heading);
-  if (!item) dialog.append(element("p", "Use a path relative to the selected root. Registration does not create or change the file. If it doesn’t exist, look in Missing."));
+  if (proposal) dialog.append(element("p", "Use a path relative to the selected root. Registration creates or changes no configuration file and persists even if you cancel the import."));
+  else if (!item) dialog.append(element("p", "Use a path relative to the selected root. Registration does not create or change the file. If it doesn’t exist, look in Missing."));
   else dialog.append(element("p", "Changes apply to the registration, not the file contents."));
   dialog.append(form);
   dialog.addEventListener("close", () => dialog.remove());
@@ -333,9 +336,14 @@ function registrationForm(item) {
     if (!item || syntax.value !== item.syntax) data.syntax = syntax.value;
     submit.disabled = cancel.disabled = true;
     try {
-      await changeRegistration(item ? "update" : "add", data, (result, next) =>
-        next.targets.find(entry => entry.id === result.id)?.status === "missing" ? "Missing" : "Managed",
-      item ? "Registration updated." : "File registered. Its contents were not changed.");
+      if (proposal) {
+        await register({...data, name: name.value});
+        dialog.close();
+      } else {
+        await changeRegistration(item ? "update" : "add", data, (result, next) =>
+          next.targets.find(entry => entry.id === result.id)?.status === "missing" ? "Missing" : "Managed",
+        item ? "Registration updated." : "File registered. Its contents were not changed.");
+      }
     } catch (failure) {
       error.textContent = failure.message;
       error.hidden = false;
@@ -631,6 +639,11 @@ function transferSelection(items, {actionLabel, run, changed = () => {}, initial
       row.append(info);
       if (item.state) row.append(element("span", item.state, "transfer-file-state"));
       row.classList.toggle("ineligible", control.disabled);
+      if (item.register) {
+        const register = button(item.registrationAction, item.register);
+        register.setAttribute("aria-label", `${item.registrationAction} for ${item.label}`);
+        row.append(register);
+      }
       if (item.approve) {
         const approve = button("Approve link", async () => {
           if (!await item.approve()) return;
@@ -810,15 +823,26 @@ function importPage() {
     const {plan} = await api("/api/import/preview", request);
     if (viewGeneration !== generation || current !== revision) return;
     const byId = new Map(status.targets.map(item => [item.id, item]));
-    const states = {create: "New", replace: "Changed", unchanged: "Unchanged", blocked: "Blocked"};
+    const states = {create: "New", replace: "Changed", unchanged: "Unchanged", blocked: "Blocked",
+      "registration-required": "Registration required"};
+    async function register(item, change) {
+      if (viewGeneration !== generation || current !== revision) return;
+      await api("/api/import/register", {...request, id: item.id, ...change});
+      const updated = await api("/api/status");
+      if (viewGeneration !== generation || current !== revision) return;
+      status = updated;
+      await showPreview(picker.selected());
+      notice("Registration saved. No configuration file was written.");
+    }
     const items = plan.map(item => {
       const registration = byId.get(item.id);
-      const label = registration?.label ?? item.path;
+      const label = registration?.label ?? item.registration?.name ?? item.id;
       const needsApproval = item.status === "approval-required" && item.destination;
+      const disabled = item.status === "disabled";
       return {
         id: item.id,
         label,
-        category: registration?.browser_category ?? "Custom",
+        category: registration?.browser_category ?? item.registration?.category ?? "Custom",
         path: registration && item.path === registration.path
           ? "~/" + registration.relative_path : item.path,
         destination: item.destination !== item.path ? item.destination : null,
@@ -826,6 +850,16 @@ function importPage() {
         state: states[item.action],
         detail: needsApproval ? "Approve this link before selecting." :
           item.action === "unchanged" ? "Already matches the archive." : item.reason,
+        registrationAction: disabled ? "Re-enable File" : "Register File",
+        register: item.registration ? async () => {
+          if (disabled) {
+            if (!confirm(`Re-enable ${label} at ${item.path}? This registration stays enabled even if you cancel the import.`)) return;
+            await register(item, {enable_path: item.path});
+          } else {
+            registrationForm(null, {proposal: item.registration,
+              register: proposal => register(item, {proposal})});
+          }
+        } : undefined,
         approve: needsApproval ? async () => {
           if (!confirmDestination(label, item.destination, "read and write")) return;
           approvals[item.id] = item.destination;

@@ -129,7 +129,7 @@ class Registry:
             raise ConfigError("Cannot update the file registry; check .dotport/config.ini and retry") from None
         return entry
 
-    def _add(self, key, target, *, discovered=False, reenable=False):
+    def _add(self, key, target, *, discovered=False, reenable=False, imported=False):
         def create(entries):
             existing = entries.get(key)
             reuse = (reenable and existing is not None and not existing.enabled
@@ -139,7 +139,7 @@ class Registry:
             if any(other != key and entry.target.path == target.path for other, entry in entries.items()):
                 raise ConfigError("Configuration path is already registered (possibly disabled)")
             known = known_targets().get(key)
-            if not reuse and known and known.path != target.path:
+            if not reuse and not imported and known and known.path != target.path:
                 raise ConfigError("This ID is reserved for a known configuration path")
             status = self.store._locate(_parts(target.path), discovery=True).status
             if status not in ("present", "symlink") and (discovered or status != "missing"):
@@ -148,12 +148,13 @@ class Registry:
 
         return self._change(key, create)
 
-    def add(self, key, path, **metadata):
+    def add(self, key, path, *, imported=False, **metadata):
+        """Register an explicit path; an import may relocate an unmanaged catalog ID."""
         _validate_id(key)
         path = _portable_path(path)
         known = known_targets().get(key)
         target = known if known and known.path == path else Target("Custom", PurePosixPath(path).name, path)
-        return self._add(key, _metadata(target, **metadata))
+        return self._add(key, _metadata(target, **metadata), imported=imported)
 
     def add_path(self, path, *, key=None, **metadata):
         """Register a portable path, defaulting to a stable catalog or custom ID."""
@@ -194,11 +195,20 @@ class Registry:
 
         return self._change(key, change)
 
-    def set_enabled(self, key, enabled):
+    def set_enabled(self, key, enabled, *, expected_disabled_path=None):
         """Disable (remove from management) or re-enable without touching target files."""
         if type(enabled) is not bool:
             raise ConfigError("Registration enabled must be true or false")
-        return self._change(key, lambda entries: replace(_existing(entries, key), enabled=enabled))
+
+        def change(entries):
+            entry = _existing(entries, key)
+            if expected_disabled_path is not None and (
+                entry.enabled or entry.target.path != expected_disabled_path
+            ):
+                raise ConfigError("Configuration registration changed; preview again")
+            return replace(entry, enabled=enabled)
+
+        return self._change(key, change)
 
 
 def _existing(entries, key):

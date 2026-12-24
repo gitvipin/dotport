@@ -225,11 +225,11 @@ def _run(args, config):
                     print(f'  {item["warning"]}')
             print("Credential detection is best-effort. Exports are not encrypted; embedded paths are preserved.")
             if not args.review_only:
-                bundle = flow.bundle_bytes(flow.export_bundle(
-                    store, args.ids, approvals=approvals, reviewed=flow.export_revisions(reviewed)))
+                options = {"approvals": approvals, "reviewed": flow.export_revisions(reviewed)}
                 if args.output.suffix.lower() == ".zip":
-                    _write_export(args.output, archive.pack(bundle))
+                    _write_export(args.output, flow.export_zip(store, args.ids, **options))
                 else:
+                    bundle = flow.bundle_bytes(flow.export_bundle(store, args.ids, **options))
                     args.output.mkdir(mode=0o700)
                     _write_export(args.output / archive.MANIFEST, bundle)
                 _LOG.info("Export written (%d selections)", len(args.ids))
@@ -256,7 +256,8 @@ def _run(args, config):
                         print(f'{result["id"]}: failed: {result["error"]}', file=sys.stderr)
                 if any(result["action"] == "failed" for result in results):
                     return 1
-            elif any(item["action"] == "blocked" and (args.select is None or item["id"] in args.select)
+            elif any(item["action"] in ("blocked", "registration-required")
+                     and (args.select is None or item["id"] in args.select)
                      for item in plan):
                 return 1
             else:

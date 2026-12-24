@@ -22,6 +22,7 @@ from dotport.catalog import targets
 from dotport.server import DotPortServer
 from dotport.version import __version__
 from dotport.workflows import MAX_TEXT
+from dotport.workflows import export_zip
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tests"))
@@ -619,11 +620,13 @@ def check_registration(browser, root, out, engine, theme):
         tab("Discovered").click()
         page.get_by_role("button", name="Re-enable", exact=True).click()
         expect(tab("Managed")).to_have_attribute("aria-selected", "true")
+        expect(page.locator("#message")).to_have_text("File is now managed.")
         assert registry.active()[key].label == "Personal fixture"
 
         subprocess.run([sys.executable, "-m", "dotport", "--root", str(root), "files",
                         "update", key, "--name", "CLI fixture"], check=True, capture_output=True)
         page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(page.locator(".catalog-file summary").filter(has_text="CLI fixture")).to_have_count(1)
         row = open_row("CLI fixture")
         expect(row.get_by_role("textbox")).to_be_visible()
 
@@ -757,9 +760,12 @@ def check_transfer_selection(browser, root, out, theme):
             action("Download ZIP", 5).click()
         bundle = download.value.path().read_bytes()
         with ZipFile(BytesIO(bundle)) as archive:
-            entries = json.loads(archive.read("dotport.json"))["configurations"]
+            manifest = json.loads(archive.read("manifest.json"))
+            assert manifest["version"] == 2
+            entries = manifest["configurations"]
+            assert archive.read("files/local-tool.toml") == b"enabled = true\n"
         assert set(entries) == {"alias", "alias-local", "git", "vim", "local-tool"}
-        assert entries["local-tool"]["text"] == "enabled = true\n"
+        assert entries["local-tool"]["path"] == "local-tool.toml"
 
         shared = root / catalog["alias"].path
         shared.write_text("# Destination aliases\n")
@@ -820,6 +826,68 @@ def check_transfer_selection(browser, root, out, theme):
     print(f"PASS ({theme}): transfer selection, mixed states, link approvals, responsive layout and ZIP round trip")
 
 
+def check_import_registration(browser, root):
+    source = root / "source"
+    destination = root / "destination"
+    source.mkdir(parents=True)
+    destination.mkdir()
+    store = ConfigStore(source)
+    store.registry.add("portable", ".config/tool/config.ini", name="Portable fixture",
+                       category="Fixture tools", syntax="ini")
+    store.registry.add("disabled", ".disabled", name="Source disabled fixture")
+    store.write(".config/tool/config.ini", b"[fixture]\r\nname = demo\r\n", create_parents=True)
+    store.write(".disabled", b"# Synthetic\n")
+    store.write(".aliases", b"# Synthetic aliases\n")
+    bundle = export_zip(store, ["portable", "alias", "disabled"])
+    local = ConfigStore(destination).registry
+    local.add("disabled", "local.ini", name="Local fixture", category="Local")
+    local.set_enabled("disabled", False)
+    with running_server(destination) as url, browser.new_context() as context:
+        page = context.new_page()
+        errors, external = monitor(page, url)
+        page.goto(url)
+        page.get_by_role("button", name="Transfer", exact=True).click()
+        page.get_by_role("navigation", name="Transfer views").get_by_role("button", name="Import").click()
+        page.get_by_label("DotPort archive or JSON manifest").set_input_files(
+            {"name": "portable.zip", "mimeType": "application/zip", "buffer": bundle})
+        page.get_by_role("button", name="Preview import").click()
+        expect(page.get_by_text("Registration required", exact=True)).to_have_count(2)
+        page.get_by_role("button", name="Select All", exact=True).click()
+        expect(page.get_by_role("button", name="Apply selected files (1)")).to_be_enabled()
+
+        page.get_by_role("button", name="Register File for Portable fixture").click()
+        dialog = page.get_by_role("dialog", name="Register File")
+        expect(dialog.get_by_label("File path")).to_have_value(".config/tool/config.ini")
+        expect(dialog.get_by_label("Display name")).to_have_value("Portable fixture")
+        expect(dialog.get_by_label("Category")).to_have_value("Fixture tools")
+        expect(dialog.get_by_label("Syntax highlighting")).to_have_value("ini")
+        expect(dialog.get_by_text("persists even if", exact=False)).to_be_visible()
+        dialog.get_by_label("File path").fill("alternate/tool.ini")
+        dialog.get_by_role("button", name="Register File", exact=True).click()
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_role("checkbox", name="Portable fixture")).to_be_enabled()
+        assert not (destination / "alternate").exists()
+        assert local.active()["portable"].path == "alternate/tool.ini"
+
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.get_by_role("button", name="Re-enable File for Local fixture").click()
+        expect(page.get_by_role("checkbox", name="Local fixture")).to_be_enabled()
+        assert not (destination / "local.ini").exists()
+        assert local.active()["disabled"].label == "Local fixture"
+        page.get_by_role("checkbox", name="Portable fixture").check()
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.get_by_role("button", name="Apply selected files (2)").click()
+        assert local.active()["portable"].path == "alternate/tool.ini"
+        assert not (destination / "alternate").exists()
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.get_by_role("button", name="Apply selected files (2)").click()
+        expect(page.get_by_text("Selected configurations applied.")).to_be_visible()
+        assert (destination / "alternate/tool.ini").read_bytes() == b"[fixture]\r\nname = demo\r\n"
+        assert not (destination / ".config").exists() and not (destination / "local.ini").exists()
+        assert not errors and not external, (errors, external)
+    print("PASS: v2 custom registration, alternate path, re-enablement and cancellation")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", type=Path)
@@ -870,6 +938,7 @@ def main():
             check_registration(browser, Path(folder) / "registry-native", out, "native", "dark")
             for theme in ("light", "dark"):
                 check_transfer_selection(browser, Path(folder) / f"transfer-{theme}", out, theme)
+            check_import_registration(browser, Path(folder) / "portable-registration")
         finally:
             browser.close()
 

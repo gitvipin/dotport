@@ -106,10 +106,10 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "Unknown configuration"):
             flow.export_bundle(self.store, [".codex/auth.json"])
         bad = {"format": "dotport", "version": 1, "configurations": {"../other": {}}}
-        with self.assertRaisesRegex(ConfigError, "Unknown configuration"):
+        with self.assertRaisesRegex(ConfigError, "registration ID"):
             flow.preview(self.store, bad)
 
-    def test_import_blocks_symlink_without_applying_other_entries(self):
+    def test_import_rejects_explicit_selection_of_blocked_symlink(self):
         flow.save(self.store, "alias", "# aliases", None)
         flow.save(self.store, "bash", "# bash", None)
         manifest = flow.export_bundle(self.store, ["alias", "bash"])
@@ -120,7 +120,7 @@ class WorkflowTests(unittest.TestCase):
             plan = flow.preview(destination, manifest)
             self.assertEqual([entry["action"] for entry in plan], ["create", "blocked"])
             with self.assertRaisesRegex(ConfigError, "blocked"):
-                flow.apply(destination, manifest, plan)
+                flow.apply(destination, manifest, plan, selected=["alias", "bash"])
             self.assertFalse((root / ".aliases").exists())
 
     def test_cli_and_editor_and_directory_bundle(self):
@@ -444,7 +444,7 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(headers.get_content_type(), "application/zip")
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIn("attachment", headers["Content-Disposition"])
-        bundle = flow.parse_bundle(archive.unpack(packed))
+        bundle = flow.decode_bundle(archive.unpack(packed))
         self.assertEqual(set(bundle["configurations"]), {"alias", "bash"})
         (self.root / ".aliases").write_text("# destination content")
         self.assertEqual(self.request("/api/export/zip", request, self.headers)[0], 400)

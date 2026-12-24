@@ -190,8 +190,9 @@ class RegistryTests(unittest.TestCase):
         other = self.base / "other"
         other.mkdir()
         destination = ConfigStore(other)
-        with self.assertRaisesRegex(ConfigError, "Unknown configuration ID"):
-            flow.preview(destination, bundle)
+        pending, = flow.preview(destination, bundle)
+        self.assertEqual(pending["action"], "registration-required")
+        self.assertEqual(pending["registration"]["path"], "")
         self.assertFalse((other / ".dotport").exists())
         destination.registry.add("custom", "local.conf")
         plan = flow.preview(destination, bundle)
