@@ -1,6 +1,8 @@
 # Migration and ZIP format
 
-On the old machine, open the local UI and select files in **Transfer → Export**. Category toggles select available files, not missing, unsupported or unapproved files. Review the selected contents and download the ZIP. After copying it to the new machine, use **Transfer → Import** to open it and preview the registered path, current status and proposed action for each entry. Select the changes you want and confirm. A stale preview must be regenerated.
+On the old machine, open **Transfer → Export**. Use **Select All**, **Clear All**, or a category checkbox, then adjust individual files. Only eligible managed files are selected; external links still require explicit approval. Select **Review export** before downloading. ZIPs are unencrypted, so check the contents for sensitive data before sharing.
+
+On the destination, open the archive in **Transfer → Import** and preview it. The list shows new, changed, unchanged, and blocked files. **Select All** selects only new and changed files that can be applied. Unchanged and blocked rows stay disabled, with a reason alongside them. Confirm **Apply selected files** to write your selection. A stale preview must be regenerated.
 
 CLI:
 

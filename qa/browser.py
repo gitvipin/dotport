@@ -3,6 +3,8 @@
 import argparse
 from contextlib import contextmanager
 from importlib.metadata import version
+from io import BytesIO
+import json
 import os
 import re
 from pathlib import Path
@@ -10,6 +12,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -290,10 +293,10 @@ def check_browser(page, url, root, out, engine):
     expect(transfer.get_by_role("button", name="Export")).to_have_attribute("aria-current", "page")
     expect(page.get_by_role("heading", name="Export environment")).to_be_visible()
     shot("07-transfer-export")
-    page.get_by_role("checkbox", name="Shared aliases (alias) · present", exact=True).check()
-    page.get_by_role("button", name="Review selected files").click()
+    page.get_by_role("checkbox", name="Shared aliases", exact=True).check()
+    page.get_by_role("button", name="Review export (1)", exact=True).click()
     with page.expect_download() as download:
-        page.get_by_role("button", name="Download ZIP").click()
+        page.get_by_role("button", name="Download ZIP (1)", exact=True).click()
     bundle = download.value.path().read_bytes()
     (root / catalog["alias"].path).write_text("# local change before import\n")
     transfer.get_by_role("button", name="Import").click()
@@ -301,11 +304,11 @@ def check_browser(page, url, root, out, engine):
     page.get_by_label("DotPort archive or JSON manifest").set_input_files(
         {"name": "fixture.zip", "mimeType": "application/zip", "buffer": bundle})
     page.get_by_role("button", name="Preview import").click()
-    expect(page.get_by_role("cell", name="replace", exact=True)).to_be_visible()
+    expect(page.get_by_text("Changed", exact=True)).to_be_visible()
     shot("08-transfer-import")
-    page.get_by_role("checkbox", name="alias", exact=True).check()
+    page.get_by_role("checkbox", name="Shared aliases", exact=True).check()
     page.once("dialog", lambda dialog: dialog.accept())
-    page.get_by_role("button", name="Apply selected configurations").click()
+    page.get_by_role("button", name="Apply selected files (1)", exact=True).click()
     expect(page.get_by_text("Selected configurations applied.")).to_be_visible()
     assert (root / catalog["alias"].path).read_bytes() == CONTENTS["alias"].encode()
 
@@ -656,6 +659,167 @@ def check_registration(browser, root, out, engine, theme):
     print(f"PASS ({engine}, {theme}): discovery, registration, validation, backups, drafts, CLI changes and restart")
 
 
+def check_transfer_selection(browser, root, out, theme):
+    root.mkdir()
+    catalog = targets()
+    for key in ("alias", "alias-local", "bash", "bash-profile", "vim", "screen"):
+        (root / catalog[key].path).write_text(f"# Synthetic {key}\n")
+    (root / ".zshrc").write_text("# Discovered only\n")
+    (root / catalog["git-local"].path).mkdir()
+    custom = root / "local-tool.toml"
+    custom.write_text("enabled = true\n")
+    outside = root.parent / f"{theme}-outside-git"
+    outside.write_text("# Exported Git settings\n")
+    (root / catalog["git"].path).symlink_to(outside)
+    ini = root / ".dotport" / "config.ini"
+    ini.parent.mkdir(mode=0o700)
+    ini.write_text(f"[ui]\ntheme = {theme}\n")
+    registry = ConfigStore(root).registry
+    registry.add("local-tool", custom.name, name="Local tool preferences", category="Workspace tools")
+    registry.set_enabled("screen", False)
+
+    with running_server(root) as url, browser.new_context(viewport={"width": 1280, "height": 900}) as context:
+        page = context.new_page()
+        errors, external = monitor(page, url)
+        page.goto(url)
+        expect(page.locator("html")).to_have_css("color-scheme", theme)
+        page.get_by_role("button", name="Transfer", exact=True).click()
+
+        def check(name):
+            return page.get_by_role("checkbox", name=name, exact=True)
+
+        def count(value):
+            bar = page.locator(".transfer-selection-bar")
+            expect(bar.get_by_role("status")).to_have_text(f"{value} selected")
+
+        def action(name, count):
+            return page.get_by_role("button", name=f"{name} ({count})", exact=True)
+
+        def select_all():
+            page.get_by_role("button", name="Select All", exact=True).click()
+
+        def clear_all():
+            page.get_by_role("button", name="Clear All", exact=True).click()
+
+        def approve(label, verb):
+            def confirm(dialog):
+                assert verb in dialog.message and str(outside) in dialog.message
+                dialog.accept()
+            page.once("dialog", confirm)
+            page.get_by_role("button", name=f"Approve link for {label}", exact=True).click()
+
+        for name in ("Screen preferences", "Git XDG preferences", "Zsh interactive startup"):
+            expect(check(name)).to_have_count(0)
+        expect(page.get_by_role("heading", name="Workspace tools", exact=True)).to_be_visible()
+        expect(check("Workspace tools")).to_have_count(0)  # No second toggle for a single file.
+        expect(action("Review export", 0)).to_be_disabled()
+        shell = check("Shell")
+        expect(shell).not_to_be_checked()
+        shell.focus()
+        page.keyboard.press("Space")
+        expect(shell).to_be_checked()
+        count(4)
+        check("Shared aliases").uncheck()
+        expect(shell).to_have_js_property("indeterminate", True)
+        expect(page.get_by_text("3/4 selected", exact=True)).to_be_visible()
+        clear_all()
+        count(0)
+        expect(shell).to_have_js_property("indeterminate", False)
+        expect(shell).not_to_be_checked()
+        select_all()
+        count(6)
+        expect(check("Git preferences")).to_be_disabled()
+        expect(check("Git preferences")).not_to_be_checked()
+        expect(check("Local Git overrides")).to_be_disabled()
+        expect(check("Local Git overrides")).not_to_be_checked()
+        approve("Git preferences", "read")
+        expect(check("Git preferences")).to_be_enabled()
+        expect(check("Git preferences")).to_be_focused()
+        select_all()
+        count(7)
+        check("Bash startup").uncheck()
+        check("Bash login").uncheck()
+        count(5)
+        expect(shell).to_have_js_property("indeterminate", True)
+        expect(page.get_by_text("2/4 selected", exact=True)).to_be_visible()
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(path=out / f"m07a-{theme}-export.png", full_page=True, animations="disabled")
+        page.set_viewport_size({"width": 320, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.set_viewport_size({"width": 1280, "height": 900})
+        action("Review export", 5).click()
+        expect(action("Download ZIP", 5)).to_be_enabled()
+        check("Local tool preferences").uncheck()
+        expect(action("Download ZIP", 5)).to_have_count(0)
+        check("Local tool preferences").check()
+        action("Review export", 5).click()
+        with page.expect_download() as download:
+            action("Download ZIP", 5).click()
+        bundle = download.value.path().read_bytes()
+        with ZipFile(BytesIO(bundle)) as archive:
+            entries = json.loads(archive.read("dotport.json"))["configurations"]
+        assert set(entries) == {"alias", "alias-local", "git", "vim", "local-tool"}
+        assert entries["local-tool"]["text"] == "enabled = true\n"
+
+        shared = root / catalog["alias"].path
+        shared.write_text("# Destination aliases\n")
+        vim = root / catalog["vim"].path
+        vim.unlink()
+        vim.mkdir()
+        custom.unlink()
+        outside.write_text("# Destination Git settings\n")
+        page.get_by_role("navigation", name="Transfer views").get_by_role("button", name="Import").click()
+        page.get_by_label("DotPort archive or JSON manifest").set_input_files(
+            {"name": "selection.zip", "mimeType": "application/zip", "buffer": bundle})
+        page.get_by_role("button", name="Preview import").click()
+        expect(action("Apply selected files", 0)).to_be_disabled()
+        for label in ("New", "Changed", "Unchanged", "Blocked"):
+            expect(page.locator(".transfer-file-state").get_by_text(label, exact=True).first).to_be_visible()
+        unchanged = check("Local aliases")
+        expect(unchanged).to_be_disabled()
+        expect(page.locator(".transfer-file.ineligible").get_by_text("Already matches the archive.")).to_be_visible()
+        expect(check("Vim preferences")).to_be_disabled()
+        expect(check("Git preferences")).to_be_disabled()
+        select_all()
+        count(2)
+        expect(unchanged).not_to_be_checked()
+        expect(check("Vim preferences")).not_to_be_checked()
+        expect(check("Git preferences")).not_to_be_checked()
+        expect(check("Local tool preferences")).to_be_checked()
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(path=out / f"m07a-{theme}-import.png", full_page=True, animations="disabled")
+        page.set_viewport_size({"width": 320, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.set_viewport_size({"width": 1280, "height": 900})
+        clear_all()
+        count(0)
+        expect(action("Apply selected files", 0)).to_be_disabled()
+        check("Shell").check()
+        count(1)
+        check("Local tool preferences").check()
+        approve("Git preferences", "read and write")
+        expect(check("Git preferences")).to_be_enabled()
+        expect(check("Git preferences")).not_to_be_checked()
+        count(2)
+        select_all()
+        count(3)
+        check("Git preferences").uncheck()
+        count(2)
+        assert shared.read_text() == "# Destination aliases\n" and not custom.exists()
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        action("Apply selected files", 2).click()
+        assert shared.read_text() == "# Destination aliases\n" and not custom.exists()
+        page.once("dialog", lambda dialog: dialog.accept())
+        action("Apply selected files", 2).click()
+        expect(page.get_by_text("Selected configurations applied.")).to_be_visible()
+        assert shared.read_text() == "# Synthetic alias\n" and custom.read_text() == "enabled = true\n"
+        assert outside.read_text() == "# Destination Git settings\n" and vim.is_dir()
+        assert any(record["target"] == catalog["alias"].path and record["kind"] == "file"
+                   for record in ConfigStore(root).backups())
+        assert not errors and not external, (errors, external)
+    print(f"PASS ({theme}): transfer selection, mixed states, link approvals, responsive layout and ZIP round trip")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", type=Path)
@@ -704,6 +868,8 @@ def main():
             check_cleanup(browser, fixture, ini, legacy)
             check_registration(browser, Path(folder) / "registry-codemirror", out, "codemirror", "light")
             check_registration(browser, Path(folder) / "registry-native", out, "native", "dark")
+            for theme in ("light", "dark"):
+                check_transfer_selection(browser, Path(folder) / f"transfer-{theme}", out, theme)
         finally:
             browser.close()
 

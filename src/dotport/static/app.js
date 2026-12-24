@@ -71,7 +71,7 @@ async function api(path, data, download = false) {
   return result;
 }
 
-function button(label, action, primary = false) {
+function button(label, action, primary = false, isDisabled = () => false) {
   const item = element("button", label, primary ? "primary" : "");
   item.type = "button";
   item.addEventListener("click", async () => {
@@ -82,7 +82,7 @@ function button(label, action, primary = false) {
     } catch (error) {
       notice(error.message, true);
     } finally {
-      item.disabled = false;
+      item.disabled = isDisabled();
     }
   });
   return item;
@@ -570,107 +570,198 @@ async function history(currentGeneration) {
   }
 }
 
-function checkbox(label, disabled = false) {
-  const row = element("label", undefined, "option");
-  const input = element("input");
-  input.type = "checkbox";
-  input.disabled = disabled;
-  row.append(input, ` ${label}`);
-  return {row, input};
+function confirmDestination(label, path, verb) {
+  return confirm(`Allow DotPort to ${verb} through the ${label} link?\n\nResolved destination:\n${path}`);
 }
 
-function confirmDestination(id, path, verb) {
-  return confirm(`Allow DotPort to ${verb} through the ${id} link?\n\nResolved destination:\n${path}`);
+function transferSelection(items, {actionLabel, run, changed = () => {}, initial = []}) {
+  const view = element("div");
+  const toolbar = element("div", undefined, "bar transfer-selection-bar");
+  const count = element("span", undefined, "transfer-count");
+  count.setAttribute("role", "status");
+  toolbar.append(button("Select All", () => setChecked(choices, true)),
+    button("Clear All", () => setChecked(choices, false)), count);
+  const choices = [];
+  const groups = [];
+  const byCategory = new Map();
+  for (const item of items) {
+    if (!byCategory.has(item.category)) byCategory.set(item.category, []);
+    byCategory.get(item.category).push(item);
+  }
+
+  for (const category of new Set([...categoryChoices(), ...byCategory.keys()])) {
+    const entries = byCategory.get(category);
+    if (!entries) continue;
+    const section = element("section", undefined, "transfer-category");
+    const title = element("h3");
+    const categoryLabel = element("label", category);
+    const titleControls = element("div", undefined, "transfer-category-label");
+    const toggle = element("input");
+    toggle.id = `transfer-group-${groups.length}`;
+    toggle.type = "checkbox";
+    const single = entries.length === 1;
+    toggle.setAttribute("aria-label", single ? entries[0].label : category);
+    title.append(categoryLabel);
+    titleControls.append(toggle, title);
+    const tally = element("span", undefined, "transfer-count");
+    const header = element("div", undefined, "transfer-category-header");
+    header.append(titleControls, tally);
+    section.append(header);
+
+    const group = [];
+    for (const item of entries) {
+      const row = element("div", undefined, "transfer-file");
+      const control = single ? toggle : element("input");
+      control.type = "checkbox";
+      control.id = `transfer-file-${choices.length}`;
+      control.disabled = !item.eligible;
+      control.checked = item.eligible && initial.includes(item.id);
+      const label = element("label", item.label, "transfer-file-label");
+      label.htmlFor = control.id;
+      const info = element("div", undefined, "transfer-file-info");
+      info.append(label, element("code", item.path));
+      if (item.destination) info.append(element("small", `→ ${item.destination}`));
+      if (item.detail) {
+        const explanation = element("small", item.detail, "transfer-file-detail");
+        explanation.id = control.id + "-detail";
+        control.setAttribute("aria-describedby", explanation.id);
+        info.append(explanation);
+      }
+      if (!single) row.append(control);
+      row.append(info);
+      if (item.state) row.append(element("span", item.state, "transfer-file-state"));
+      row.classList.toggle("ineligible", control.disabled);
+      if (item.approve) {
+        const approve = button("Approve link", async () => {
+          if (!await item.approve()) return;
+          control.disabled = false;
+          row.classList.remove("ineligible");
+          info.querySelector(".transfer-file-detail")?.remove();
+          control.removeAttribute("aria-describedby");
+          approve.remove();
+          update();
+          control.focus();
+        });
+        approve.setAttribute("aria-label", `Approve link for ${item.label}`);
+        row.append(approve);
+      }
+      const choice = {id: item.id, control};
+      group.push(choice);
+      choices.push(choice);
+      control.addEventListener("change", update);
+      section.append(row);
+    }
+    categoryLabel.htmlFor = toggle.id;
+    if (!single) toggle.addEventListener("change", () => setChecked(group, toggle.checked));
+    groups.push({toggle, tally, group});
+    view.append(section);
+  }
+
+  function selected() {
+    return choices.filter(({control}) => control.checked && !control.disabled).map(({id}) => id);
+  }
+
+  function setChecked(group, checked) {
+    for (const {control} of group) {
+      if (!control.disabled) control.checked = checked;
+    }
+    update();
+  }
+
+  let running = false;
+  const action = button(actionLabel, async () => {
+    running = true;
+    try {
+      await run(selected());
+    } finally {
+      running = false;
+    }
+  }, true, () => running || !selected().length);
+
+  function update() {
+    const size = selected().length;
+    count.textContent = `${size} selected`;
+    action.textContent = `${actionLabel} (${size})`;
+    action.disabled = running || !size;
+    for (const {toggle, tally, group} of groups) {
+      const eligible = group.filter(({control}) => !control.disabled);
+      const checked = eligible.filter(({control}) => control.checked).length;
+      toggle.disabled = !eligible.length;
+      toggle.checked = eligible.length > 0 && checked === eligible.length;
+      toggle.indeterminate = checked > 0 && checked < eligible.length;
+      tally.textContent = `${checked}/${eligible.length} selected`;
+    }
+    changed();
+  }
+
+  view.prepend(toolbar);
+  const footer = element("div", undefined, "bar transfer-action");
+  footer.append(action);
+  view.append(footer);
+  update();
+  return {view, selected};
 }
 
 function exportPage() {
-  heading("Export environment", "Select the settings you want to take to another machine.");
-  panel.append(element("p", "ZIP archives are not encrypted. Credential detection is best-effort. Review file contents before sharing; embedded paths are preserved and may need adjustment."));
+  heading("Export environment", "Choose the files to include in your ZIP.");
+  panel.append(element("p", "ZIP archives are not encrypted and may contain sensitive settings. Review every file before sharing."));
+  const current = generation;
   const details = element("section");
-  const count = element("p");
-  count.setAttribute("aria-live", "polite");
-  const choices = [];
-  const groups = [];
-  const approvals = {};
+  const approvals = Object.create(null);
+  const targets = status.targets.filter(item => item.status !== "missing");
+  if (!targets.length) {
+    panel.append(element("p", "No existing managed files to export. Add or manage a file in Config Files."));
+  }
   let selectionRevision = 0;
-
-  function update() {
-    selectionRevision++;
-    details.replaceChildren();
-    for (const {input, group} of groups) {
-      const eligible = group.filter(choice => !choice.input.disabled);
-      const checked = eligible.filter(choice => choice.input.checked).length;
-      input.disabled = !eligible.length;
-      input.checked = checked > 0 && checked === eligible.length;
-      input.indeterminate = checked > 0 && checked < eligible.length;
-    }
-    count.textContent = `${choices.filter(choice => choice.input.checked).length} selected`;
-  }
-
-  const grid = element("div", undefined, "grid");
-  for (const category of new Set(status.targets.map(item => item.category))) {
-    const node = card(category);
-    const all = checkbox(`Select available ${category} files`);
-    const group = [];
-    groups.push({input: all.input, group});
-    all.input.addEventListener("change", () => {
-      for (const choice of group) {
-        if (!choice.input.disabled) choice.input.checked = all.input.checked;
+  const items = targets.map(item => ({
+    id: item.id,
+    category: item.browser_category,
+    label: item.label,
+    path: "~/" + item.relative_path,
+    destination: item.status === "approval-required" ? item.destination : null,
+    eligible: readable(item),
+    detail: statusLabels[item.status],
+    approve: item.status === "approval-required" ? () => {
+      if (!confirmDestination(item.label, item.destination, "read")) return false;
+      approvals[item.id] = item.destination;
+      return true;
+    } : undefined,
+  }));
+  const picker = transferSelection(items, {
+    actionLabel: "Review export",
+    changed: () => {
+      selectionRevision++;
+      details.replaceChildren();
+    },
+    run: async ids => {
+      const request = {ids, approvals: Object.fromEntries(ids.filter(id => approvals[id]).map(id => [id, approvals[id]]))};
+      const version = selectionRevision;
+      details.replaceChildren();
+      const reviewed = await api("/api/export/review", request);
+      if (current !== generation || version !== selectionRevision) return;
+      for (const item of reviewed.items) {
+        const file = element("details");
+        const label = targets.find(target => target.id === item.id).label;
+        file.append(element("summary", `${label} · ${item.destination || item.path}`));
+        if (item.warning) file.append(element("p", item.warning));
+        file.append(element("pre", item.content, "file-preview"));
+        details.append(file);
       }
-      update();
-    });
-    node.append(all.row);
-    for (const item of status.targets.filter(item => item.category === category)) {
-      const choice = checkbox(`${item.label} (${item.id}) · ${item.status}`, !readable(item));
-      choice.id = item.id;
-      choice.input.addEventListener("change", update);
-      group.push(choice);
-      choices.push(choice);
-      node.append(choice.row);
-      if (item.status === "approval-required") {
-        node.append(button(`Approve ${item.id} destination`, async () => {
-          if (!confirmDestination(item.id, item.destination, "read")) return;
-          approvals[item.id] = item.destination;
-          choice.input.disabled = false;
-          choice.row.lastChild.textContent = ` ${item.label} (${item.id}) · approved`;
-          update();
-        }));
-      }
-    }
-    grid.append(node);
-  }
-
-  panel.append(grid, count, button("Review selected files", async () => {
-    const ids = choices.filter(choice => choice.input.checked).map(choice => choice.id);
-    if (!ids.length) throw new Error("Select at least one configuration.");
-    const selectedApprovals = Object.fromEntries(ids.filter(id => approvals[id]).map(id => [id, approvals[id]]));
-    const request = {ids, approvals: selectedApprovals};
-    const version = selectionRevision;
-    details.replaceChildren();
-    const reviewed = await api("/api/export/review", request);
-    if (version !== selectionRevision) return;
-    for (const item of reviewed.items) {
-      const file = element("details");
-      file.append(element("summary", `${item.id} · ${item.destination || item.path}`));
-      if (item.warning) file.append(element("p", item.warning));
-      file.append(element("pre", item.content, "file-preview"));
-      details.append(file);
-    }
-    details.append(button("Download ZIP", async () => {
-      const blob = await api("/api/export/zip", {...request, review: reviewed.review}, true);
-      if (version !== selectionRevision) return;
-      const url = URL.createObjectURL(blob);
-      const link = element("a");
-      link.href = url;
-      link.download = "dotport-environment.zip";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      notice("ZIP downloaded. Keep it private and review it before sharing.");
-    }, true));
-  }), details);
-  update();
+      details.append(button(`Download ZIP (${ids.length})`, async () => {
+        const blob = await api("/api/export/zip", {...request, review: reviewed.review}, true);
+        if (current !== generation || version !== selectionRevision) return;
+        const url = URL.createObjectURL(blob);
+        const link = element("a");
+        link.href = url;
+        link.download = "dotport-environment.zip";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        notice("ZIP downloaded. Keep it private and review it before sharing.");
+      }, true));
+    },
+  });
+  panel.append(picker.view, details);
 }
-
 function encodeUpload(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -682,6 +773,7 @@ function encodeUpload(file) {
 
 function importPage() {
   heading("Import environment", "Choose a DotPort ZIP or legacy dotport.json, preview the destination, and select what to apply.");
+  const viewGeneration = generation;
   const input = element("input");
   input.type = "file";
   input.accept = ".zip,.json,application/zip,application/json";
@@ -703,7 +795,7 @@ function importPage() {
     preview.replaceChildren();
   }
 
-  async function showPreview() {
+  async function showPreview(initial = []) {
     const current = ++revision;
     preview.replaceChildren();
     const kind = file?.name.toLowerCase().split(".").pop();
@@ -712,61 +804,55 @@ function importPage() {
       throw new Error("The selected file exceeds the import size limit.");
     }
     const encoded = upload ?? await encodeUpload(file);
-    if (current !== revision) return;
+    if (viewGeneration !== generation || current !== revision) return;
     upload = encoded;
     const request = {upload, kind, approvals: {...approvals}};
     const {plan} = await api("/api/import/preview", request);
-    if (current !== revision) return;
-    const scroll = element("div", undefined, "table-scroll");
-    const table = element("table");
-    const head = table.createTHead().insertRow();
-    for (const title of ["Apply", "Configuration / target", "Current status", "Proposed action"]) {
-      const column = element("th", title);
-      column.scope = "col";
-      head.append(column);
-    }
-    const choices = [];
-    const body = table.createTBody();
-    for (const item of plan) {
-      const row = body.insertRow();
-      const choice = checkbox(item.id, ["blocked", "unchanged"].includes(item.action));
-      row.insertCell().append(choice.row);
-      choices.push({id: item.id, input: choice.input});
-      const target = row.insertCell();
-      target.append(element("code", item.path));
-      if (item.destination && item.destination !== item.path) {
-        target.append(element("div", `→ ${item.destination}`));
-      }
-      row.insertCell().textContent = item.status;
-      const action = row.insertCell();
-      action.append(element("strong", item.action));
-      if (item.reason) action.append(element("div", item.reason));
-      if (item.status === "approval-required" && item.destination) {
-        action.append(button(`Approve ${item.id} destination`, async () => {
-          if (!confirmDestination(item.id, item.destination, "read and write")) return;
+    if (viewGeneration !== generation || current !== revision) return;
+    const byId = new Map(status.targets.map(item => [item.id, item]));
+    const states = {create: "New", replace: "Changed", unchanged: "Unchanged", blocked: "Blocked"};
+    const items = plan.map(item => {
+      const registration = byId.get(item.id);
+      const label = registration?.label ?? item.path;
+      const needsApproval = item.status === "approval-required" && item.destination;
+      return {
+        id: item.id,
+        label,
+        category: registration?.browser_category ?? "Custom",
+        path: registration && item.path === registration.path
+          ? "~/" + registration.relative_path : item.path,
+        destination: item.destination !== item.path ? item.destination : null,
+        eligible: item.action === "create" || item.action === "replace",
+        state: states[item.action],
+        detail: needsApproval ? "Approve this link before selecting." :
+          item.action === "unchanged" ? "Already matches the archive." : item.reason,
+        approve: needsApproval ? async () => {
+          if (!confirmDestination(label, item.destination, "read and write")) return;
           approvals[item.id] = item.destination;
-          await showPreview();
-        }));
-      }
-    }
-    scroll.append(table);
-    preview.append(scroll, button("Apply selected configurations", async () => {
-      const selected = choices.filter(choice => choice.input.checked).map(choice => choice.id);
-      if (!selected.length) throw new Error("Select at least one configuration to apply.");
-      if (!confirm(`Apply ${selected.length} selected configuration(s)? Replaced files will be backed up.`)) return;
-      const applied = await api("/api/import/apply", {...request, plan, selected});
-      if (current !== revision) return;
-      preview.replaceChildren();
-      const results = card("Import results");
-      for (const result of applied.results) {
-        const backup = result.backup ? ` · Backup: ${result.backup}` : "";
-        const error = result.error ? ` · ${result.error}` : "";
-        results.append(element("p", `${result.id}: ${result.action}${backup}${error}`));
-      }
-      preview.append(results);
-      const failed = applied.results.some(result => result.action === "failed");
-      notice(failed ? "Some items failed. Review the results and preview again before retrying." : "Selected configurations applied.", failed);
-    }, true));
+          await showPreview(picker.selected());
+        } : undefined,
+      };
+    });
+    const picker = transferSelection(items, {
+      actionLabel: "Apply selected files",
+      initial,
+      run: async selected => {
+        if (!confirm(`Apply ${selected.length} selected file(s)? Replaced files will be backed up.`)) return;
+        const applied = await api("/api/import/apply", {...request, plan, selected});
+        if (viewGeneration !== generation || current !== revision) return;
+        preview.replaceChildren();
+        const results = card("Import results");
+        for (const result of applied.results) {
+          const backup = result.backup ? ` · Backup: ${result.backup}` : "";
+          const error = result.error ? ` · ${result.error}` : "";
+          results.append(element("p", `${byId.get(result.id)?.label ?? result.id}: ${result.action}${backup}${error}`));
+        }
+        preview.append(results);
+        const failed = applied.results.some(result => result.action === "failed");
+        notice(failed ? "Some items failed. Review the results and preview again before retrying." : "Selected configurations applied.", failed);
+      },
+    });
+    preview.append(picker.view);
   }
 
   input.addEventListener("change", () => select(input.files[0]));

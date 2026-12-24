@@ -88,9 +88,7 @@ nav button[aria-current="page"] { background: var(--selected); color: var(--acce
 h1 { margin: 0 0 7px; font-size: clamp(25px, 4vw, 34px); line-height: 1.2; letter-spacing: -.035em; }
 h2 { margin: 0; font-size: 17px; }
 p { margin: 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 12px; min-width: 0; }
-.grid .card { margin: 0; }
 .card p { margin: 6px 0 10px; }
 .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 11px 0; }
 .badge { border: 1px solid var(--border); border-radius: 20px; padding: 2px 8px; color: var(--muted); font-size: 12px; }
@@ -110,7 +108,6 @@ textarea, .catalog-search, .registration-field input, .registration-field select
 textarea { resize: vertical; width: 100%; min-height: 245px; font-size: 14px; line-height: 1.5; tab-size: 4; }
 #message { clear: both; padding: 10px 13px; color: var(--accent); border: 1px solid var(--border); border-radius: 8px; background: var(--selected); }
 #message.error { background: var(--error-bg); color: var(--error); }
-label.option { display: block; margin: 5px 0; overflow-wrap: anywhere; }
 .file-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; background: var(--inset); padding: 12px; }
 details { margin: 10px 0; }
 summary { cursor: pointer; overflow-wrap: anywhere; }
@@ -133,10 +130,28 @@ label[for="catalog-search"] { font-weight: 600; }
 .transfer-nav button { min-width: 90px; justify-content: center; }
 .drop-zone { border-style: dashed; }
 .drop-zone input { margin: 0 12px 10px 0; max-width: 100%; }
-.table-scroll { overflow-x: auto; margin: 12px 0; }
-table { width: 100%; border-collapse: collapse; background: var(--surface); }
-th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-td button { margin-top: 6px; }
+.transfer-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.transfer-selection-bar { margin: 16px 0; }
+.transfer-category { border-bottom: 1px solid var(--border); }
+.transfer-category-header {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 4px 12px; padding: 8px 12px; background: var(--inset);
+}
+.transfer-category-header h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+.transfer-category-label, .transfer-file { display: flex; align-items: center; gap: 8px; }
+.transfer-category-label input, .transfer-file input {
+  width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent);
+}
+.transfer-file { flex-wrap: wrap; padding: 7px 12px; background: var(--surface); }
+.transfer-file + .transfer-file { border-top: 1px solid var(--border); }
+.transfer-file-info { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.transfer-file-info code, .transfer-file-info small { display: block; color: var(--muted); }
+.transfer-file-label { font-weight: 600; cursor: pointer; }
+.transfer-file.ineligible, .transfer-file-state { color: var(--muted); }
+.transfer-file-state { font-size: 13px; }
+.transfer-file.ineligible .transfer-file-label { cursor: default; }
+.transfer-file button { padding: 4px 8px; }
+.transfer-action { margin-top: 16px; }
 .preferences > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; padding: 10px 0; }
 .preferences > div + div, .help-topics > section + section { border-top: 1px solid var(--border); }
 .preferences dt { font-weight: 600; }
