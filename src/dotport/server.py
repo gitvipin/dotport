@@ -13,8 +13,8 @@ import webbrowser
 
 from pali import getLogger
 
-from .app_config import load_app_config
-from .app_logging import log_failure
+from .app_config import _MAX_BACKUP_COUNT, editable_preferences, load_app_config, update_app_preferences
+from .app_logging import LOG_LEVELS, log_failure
 from .config import ConfigError
 from .discovery import discover_candidates
 from .version import __version__
@@ -145,6 +145,30 @@ class _Handler(BaseHTTPRequestHandler):
             origins == [self.server.origin] if write or origins else True
         )
 
+    def _settings(self, preferences):
+        server = self.server
+        running = server.config
+        state = server.store.config_root / ".dotport"
+        return {
+            "preferences": editable_preferences(preferences),
+            "warning": preferences.warning,
+            "root": str(server.store.root),
+            "version": __version__,
+            "config_path": str(state / "config.ini"),
+            "log_path": str(state / "dotport.log"),
+            "log_levels": LOG_LEVELS,
+            "max_backup_count": _MAX_BACKUP_COUNT,
+            "log_level": server.log_level,
+            "file_logging": running.file_logging,
+            "max_bytes": running.max_bytes,
+            "backup_count": running.backup_count,
+            "log_level_override": server.log_level_override,
+            "logging_restart_required": any(
+                getattr(preferences, key) != getattr(running, key)
+                for key in ("log_level", "file_logging", "max_bytes", "backup_count")
+            ),
+        }
+
     def do_GET(self):
         if not self._local():
             _LOG.warning("Rejected HTTP read: invalid local host or origin")
@@ -157,15 +181,16 @@ class _Handler(BaseHTTPRequestHandler):
                 data = files("dotport").joinpath("static", resource).read_bytes()
                 style_nonce = None
                 if route == "/":
-                    data = data.replace(b"{{theme}}", self.server.config.theme.encode("ascii"))
-                    data = data.replace(b"{{editor_theme}}", self.server.config.editor_theme.encode("ascii"))
+                    appearance = load_app_config(self.server.store.config_root)
+                    data = data.replace(b"{{theme}}", appearance.theme.encode("ascii"))
+                    data = data.replace(b"{{editor_theme}}", appearance.editor_theme.encode("ascii"))
                     data = data.replace(b"{{version}}", __version__.encode("ascii"))
-                    data = data.replace(b"{{editor_engine}}", self.server.config.editor_engine.encode("ascii"))
-                    highlighting = b"true" if self.server.config.syntax_highlighting else b"false"
+                    data = data.replace(b"{{editor_engine}}", appearance.editor_engine.encode("ascii"))
+                    highlighting = b"true" if appearance.syntax_highlighting else b"false"
                     data = data.replace(b"{{syntax_highlighting}}", highlighting)
                     # CodeMirror mounts its own stylesheet. Allow only this page's
                     # style modules, without permitting arbitrary inline styles.
-                    if self.server.config.editor_engine == "codemirror":
+                    if appearance.editor_engine == "codemirror":
                         style_nonce = secrets.token_urlsafe(24)
                     data = data.replace(b"{{editor_style_nonce}}", (style_nonce or "").encode("ascii"))
                 self._send(200, data, media, style_nonce=style_nonce)
@@ -174,11 +199,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, {"root": str(store.root), "version": __version__,
                                  **_catalog(store), "csrf": self.server.token})
             elif route == "/api/settings":
-                config = self.server.config
-                self._json(200, {"log_level": self.server.log_level,
-                                 "file_logging": config.file_logging,
-                                 "max_bytes": config.max_bytes,
-                                 "backup_count": config.backup_count})
+                self._json(200, self._settings(load_app_config(self.server.store.config_root)))
             elif route == "/api/backups":
                 self._json(200, {"backups": flow.backup_inventory(self.server.store)})
             elif route.startswith("/api/config/"):
@@ -208,7 +229,9 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(lengths[0])
             route = urlsplit(self.path).path
             limit = flow.MAX_BUNDLE + 65536
-            if route in ("/api/import/preview", "/api/import/apply", "/api/import/register"):
+            if route == "/api/settings":
+                limit = 16 * 1024
+            elif route in ("/api/import/preview", "/api/import/apply", "/api/import/register"):
                 limit = 4 * ((archive.MAX_ARCHIVE + 2) // 3) + 256 * 1024
             if not 0 < length <= limit:
                 self._json(413, {"error": "Request exceeds the allowed size"})
@@ -229,6 +252,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _action(self, route, data):
         store = self.server.store
+        if route == "/api/settings":
+            if set(data) != {"changes", "expected"}:
+                raise ConfigError("Submit settings changes and their previously read values.")
+            return self._settings(update_app_preferences(store.config_root, data["changes"], data["expected"]))
         if route.startswith("/api/registry/"):
             return _registration_action(store, route.removeprefix("/api/registry/"), data)
         if route == "/api/export/review":
@@ -294,8 +321,9 @@ class _Handler(BaseHTTPRequestHandler):
 
 class DotPortServer(ThreadingHTTPServer):
     def __init__(self, store, port=8765, *, config=None, log_level=None):
-        self.config = config if config is not None else load_app_config(store.root)
+        self.config = config if config is not None else load_app_config(store.config_root)
         self.log_level = log_level if log_level is not None else self.config.log_level
+        self.log_level_override = log_level is not None
         super().__init__(("127.0.0.1", port), _Handler)
         self.store = store
         self.authority = f"127.0.0.1:{self.server_address[1]}"

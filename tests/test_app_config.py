@@ -13,7 +13,8 @@ from threading import Barrier
 import unittest
 from unittest.mock import patch
 
-from dotport.app_config import AppConfig, load_app_config
+from dotport import ConfigError, ConfigStore
+from dotport.app_config import AppConfig, load_app_config, update_app_preferences
 from dotport.cli import main
 _DEFAULT_INI = (b"[logging]\nlevel = INFO\nfile_logging = true\n"
                 b"max_bytes = 1048576\nbackup_count = 3\n\n[ui]\ntheme = light\n\n[editor]\nengine = codemirror\ntheme = dark\nsyntax_highlighting = true\n\n")
@@ -44,6 +45,71 @@ class AppConfigTests(unittest.TestCase):
         self.assertEqual(list(self.path.parent.iterdir()), [])
         self.write(b"[logging]\n")
         self.assertEqual(load_app_config(self.root), AppConfig("INFO"))
+
+    def test_settings_no_op_does_not_rewrite_or_initialize_the_ini(self):
+        update_app_preferences(self.root, {"theme": "light"}, {"theme": "light"})
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.path.parent.exists())
+        original = b"# Keep this comment\n[ui]\nTheme = light\n[other]\nMY_OPTION = 100%%\n"
+        self.write(original)
+        previous = self.path.stat()
+        update_app_preferences(self.root, {"theme": "light"}, {"theme": "light"})
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(self.path.stat().st_ino, previous.st_ino)
+        self.assertEqual(self.path.stat().st_mtime_ns, previous.st_mtime_ns)
+        update_app_preferences(self.root, {"theme": "dark"}, {"theme": "light"})
+        self.assertIn(b"MY_OPTION = 100%%", self.path.read_bytes())
+        self.assertNotIn(b"Theme = light", self.path.read_bytes())
+        self.assertEqual(load_app_config(self.root).theme, "dark")
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_settings_preserve_registry_and_default_option_inheritance(self):
+        self.write(b"[DEFAULT]\nTheme = light\nmax_bytes = 7\n[ui]\nother = x\n"
+                   b"[files.sample]\npath = sample.conf\nname = Synthetic\n")
+        store = ConfigStore(self.root)
+        original = store.registry.registrations()["sample"]
+        result = update_app_preferences(self.root, {"theme": "dark", "max_bytes": "9007199254740993"},
+                                        {"theme": "light", "max_bytes": "7"})
+        self.assertEqual((result.theme, result.editor_theme, result.max_bytes), ("dark", "light", 9007199254740993))
+        self.assertIn(b"Theme = light", self.path.read_bytes())
+        self.assertEqual(store.registry.registrations()["sample"], original)
+        self.assertEqual(load_app_config(self.root), result)
+
+    def test_settings_reject_malformed_or_linked_ini_without_overwriting(self):
+        for original in (b"not an INI\n", b"[ui]\ntheme = light\nTheme = dark\n",
+                         b"[ui]\ntheme = \xff\n"):
+            with self.subTest(original=original):
+                self.write(original)
+                with self.assertRaisesRegex(ConfigError, "malformed UTF-8 INI"):
+                    update_app_preferences(self.root, {"theme": "dark"}, {"theme": "light"})
+                self.assertEqual(self.path.read_bytes(), original)
+        self.path.unlink()
+        decoy = self.root / "unrelated.ini"
+        decoy.write_bytes(b"[ui]\ntheme = light\n")
+        self.path.symlink_to(decoy)
+        with self.assertRaisesRegex(ConfigError, "regular configuration file"):
+            update_app_preferences(self.root, {"theme": "dark"}, {"theme": "light"})
+        self.assertTrue(self.path.is_symlink())
+        self.assertEqual(decoy.read_bytes(), b"[ui]\ntheme = light\n")
+
+    def test_concurrent_settings_patches_merge_and_conflicts_are_not_published(self):
+        load_app_config(self.root, initialize=True)
+        barrier = Barrier(2)
+        def update(key, value, expected):
+            barrier.wait()
+            return update_app_preferences(self.root, {key: value}, {key: expected})
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            theme = executor.submit(update, "theme", "dark", "light")
+            syntax = executor.submit(update, "syntax_highlighting", False, True)
+            theme.result()
+            syntax.result()
+        config = load_app_config(self.root)
+        self.assertEqual((config.theme, config.syntax_highlighting), ("dark", False))
+        original = self.path.read_bytes()
+        with self.assertRaisesRegex(ConfigError, "Editor theme changed on disk"):
+            update_app_preferences(self.root, {"backup_count": 6, "editor_theme": "light"},
+                                   {"backup_count": 3, "editor_theme": "light"})
+        self.assertEqual(self.path.read_bytes(), original)
 
     def test_theme_validation_preserves_existing_ini(self):
         for setting, theme, warns in [

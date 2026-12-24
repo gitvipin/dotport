@@ -40,23 +40,30 @@ except an invalid `file_logging` value disables persistent logging. An
 unreadable or malformed INI also falls back to console-only diagnostics at
 `INFO` unless a CLI level is supplied.
 
+Use **Settings** to edit **Appearance**, **Editor**, and **Logging**. General
+information and filesystem locations are read-only. **Save Settings** applies
+only changed preferences; **Cancel** discards unsaved changes. Merely opening
+Settings never rewrites the INI.
+
 With `--root DIRECTORY`, DotPort uses only `DIRECTORY/.dotport/config.ini`
 for application preferences; it does not fall back to the home file. The
 root must already exist. Use a path without symlink components and a regular
 file without hard links. To initialize the file, the `.dotport` directory
 must be owned by the invoking user and not writable by group or others.
-DotPort never replaces or repairs an existing file, and CLI overrides are
+Settings saves use the same lock and atomic publication as file registration.
+Custom registrations and unrelated INI sections and values are preserved.
+Pali's INI writer does not preserve comments or exact formatting when a change
+is saved; an unchanged save leaves the file intact. If the INI cannot be
+parsed or safely opened, correct it manually before saving. CLI overrides are
 not saved. These preferences are separate from the developer settings below.
 
 ### Application theme
 
-Set `theme = light` or `theme = dark` in the `[ui]` section and restart
-`dotport ui`. The current theme is shown in **Settings**. Missing settings
-use light; invalid values warn on stderr and also use light. DotPort does
-not rewrite existing INI files.
+Choose **Light** or **Dark** in **Settings → Appearance**. Saving applies the
+theme immediately in that tab. The INI key is `[ui] theme`; the default is
+light. Invalid values warn and fall back to light.
 
-The **Settings** screen shows the configured editor preferences. Edit the
-`[editor]` section and restart DotPort to apply changes:
+The **Editor** section edits these `[editor]` keys:
 
 | Setting | Values | Default |
 | --- | --- | --- |
@@ -64,7 +71,10 @@ The **Settings** screen shows the configured editor preferences. Edit the
 | `theme` | `dark`, `light` | `dark` |
 | `syntax_highlighting` | `true`, `false` | `true` |
 
-Editor appearance is independent of `[ui] theme`. Missing settings use the
+Saving editor theme or highlighting applies to editors opened in the current
+tab. After changing the engine, use **Reload this tab** to apply it. Reload
+other open tabs to pick up changes saved elsewhere. Editor appearance is
+independent of `[ui] theme`. Missing settings use the
 defaults. Invalid values warn on stderr and use the default for that setting,
 without modifying the INI file. The native editor never loads CodeMirror and
 does not use the highlighting setting. If CodeMirror fails to load, DotPort
@@ -79,6 +89,10 @@ before. Files with mixed line endings retain their original bytes when
 unchanged; editing them uses the existing newline normalization behavior.
 
 ### Persistent diagnostics
+
+Save logging preferences in **Settings → Logging**, then stop and restart
+DotPort to apply them. Settings displays the running log level separately from
+the saved preference, including whether a CLI override is in effect.
 
 On supported Linux systems, DotPort appends timestamped diagnostics to
 `~/.dotport/dotport.log` (or `DIRECTORY/.dotport/dotport.log` with `--root`).

@@ -39,5 +39,9 @@ Use **Transfer → Export** to review and download selected settings. Use **Tran
 
 See the [migration guide](MIGRATION.md) for the ZIP and legacy JSON workflows and [backup and recovery](RECOVERY.md) for undoing changes.
 
-**Settings** shows application preferences and paths; **Help** includes local
+Use **Settings** to edit appearance, editor, and logging preferences for the
+current root. Select **Save Settings** to persist them or **Cancel** to discard
+unsaved changes. Themes and highlighting apply in the current tab; reload the
+tab to switch editor engines, and restart DotPort to apply logging changes.
+General paths and version information stay read-only. **Help** includes local
 usage and troubleshooting guidance.

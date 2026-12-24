@@ -13,6 +13,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
@@ -187,8 +188,8 @@ class HTTPTests(unittest.TestCase):
         self.headers = {"Origin": self.server.origin, "X-DotPort-CSRF": payload["csrf"],
                         "Content-Type": "application/json"}
 
-    def request(self, route, data=None, headers=None):
-        conn = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+    def request(self, route, data=None, headers=None, *, server=None):
+        conn = http.client.HTTPConnection(*(server or self.server).server_address, timeout=3)
         try:
             conn.request("GET" if data is None else "POST", route,
                          None if data is None else json.dumps(data), headers or {})
@@ -199,6 +200,102 @@ class HTTPTests(unittest.TestCase):
             return response.status, content, response.headers
         finally:
             conn.close()
+
+    def test_settings_read_defaults_update_all_fields_and_persist_across_restart(self):
+        code, defaults, _ = self.request("/api/settings")
+        self.assertEqual(code, 200)
+        self.assertEqual(defaults["preferences"], {
+            "theme": "light", "editor_theme": "dark", "editor_engine": "codemirror",
+            "syntax_highlighting": True, "log_level": "INFO", "file_logging": True,
+            "max_bytes": "1048576", "backup_count": 3,
+        })
+        self.assertFalse((self.root / ".dotport").exists())
+        updated = {
+            "theme": "dark", "editor_theme": "light", "editor_engine": "native",
+            "syntax_highlighting": False, "log_level": "ERROR", "file_logging": False,
+            "max_bytes": "9007199254740993", "backup_count": 5,
+        }
+        code, saved, _ = self.request("/api/settings", {
+            "expected": defaults["preferences"], "changes": updated,
+        }, self.headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(saved["preferences"], updated)
+        self.assertTrue(saved["logging_restart_required"])
+        self.assertEqual((saved["log_level"], saved["file_logging"], saved["backup_count"]), ("INFO", True, 3))
+        _, rendered, _ = self.request("/")
+        self.assertIn(b'data-theme="dark" data-editor-theme="light"', rendered)
+        self.assertIn(b'data-editor-engine="native" data-syntax-highlighting="false"', rendered)
+        with DotPortServer(self.store, 0) as restarted:
+            thread = Thread(target=restarted.serve_forever, daemon=True)
+            thread.start()
+            try:
+                code, settings, _ = self.request("/api/settings", server=restarted)
+                self.assertEqual(code, 200)
+                self.assertEqual(settings["preferences"], updated)
+                self.assertEqual((settings["log_level"], settings["file_logging"],
+                                  settings["max_bytes"], settings["backup_count"]),
+                                 ("ERROR", False, 9007199254740993, 5))
+                self.assertFalse(settings["logging_restart_required"])
+            finally:
+                restarted.shutdown()
+                thread.join()
+
+    def test_settings_authorization_validation_and_root_isolation(self):
+        _, defaults, _ = self.request("/api/settings")
+        original = b"[ui]\ntheme = light\n[other]\nuntouched = yes\n"
+        state = self.root / ".dotport"
+        state.mkdir(mode=0o700)
+        ini = state / "config.ini"
+        ini.write_bytes(original)
+        patch_theme = {"changes": {"theme": "dark"}, "expected": {"theme": "light"}}
+        for headers in ({}, {**self.headers, "Host": "example.invalid"},
+                        {**self.headers, "Origin": "http://example.invalid"},
+                        {**self.headers, "X-DotPort-CSRF": "wrong"}):
+            self.assertEqual(self.request("/api/settings", patch_theme, headers)[0], 403)
+        self.assertEqual(self.request("/api/settings", headers={"Origin": "http://example.invalid"})[0], 403)
+        for key, value in (
+            ("theme", "blue"), ("editor_theme", "DAY"), ("editor_engine", "not-an-engine"),
+            ("syntax_highlighting", "true"), ("file_logging", 1), ("log_level", "TRACE"),
+            ("max_bytes", "0"), ("max_bytes", "-1"), ("max_bytes", "1e3"), ("max_bytes", True),
+            ("backup_count", 0), ("backup_count", 1001), ("backup_count", True), ("backup_count", 1.5),
+            ("root", "/some/other/path"), ("files.custom", "unknown"),
+        ):
+            with self.subTest(key=key, value=value):
+                request = {"changes": {key: value}, "expected": {key: defaults["preferences"].get(key)}}
+                code, payload, _ = self.request("/api/settings", request, self.headers)
+                self.assertEqual(code, 400)
+                self.assertIn("must be" if key in defaults["preferences"] else "supported", payload["error"])
+                self.assertEqual(ini.read_bytes(), original)
+        for malformed in ({"theme": "dark"}, {**patch_theme, "path": str(ini)},
+                          {"changes": {"theme": "dark"}, "expected": {}}):
+            self.assertEqual(self.request("/api/settings", malformed, self.headers)[0], 400)
+            self.assertEqual(ini.read_bytes(), original)
+        with TemporaryDirectory() as other:
+            other_state = Path(other) / ".dotport"
+            other_state.mkdir(mode=0o700)
+            decoy = other_state / "config.ini"
+            decoy.write_bytes(b"[ui]\ntheme = light\n")
+            self.assertEqual(self.request("/api/settings", patch_theme, self.headers)[0], 200)
+            self.assertIn(b"theme = dark", ini.read_bytes())
+            self.assertIn(b"untouched = yes", ini.read_bytes())
+            self.assertEqual(decoy.read_bytes(), b"[ui]\ntheme = light\n")
+
+    def test_settings_update_preserves_concurrent_cli_registration(self):
+        barrier = Barrier(2)
+        def register():
+            barrier.wait()
+            return subprocess.run([sys.executable, "-m", "dotport", "--root", str(self.root),
+                                   "files", "add", "sample", "sample.ini", "--name", "CLI sample"],
+                                  capture_output=True, text=True, check=True)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            registered = executor.submit(register)
+            barrier.wait()
+            code, _, _ = self.request("/api/settings", {"changes": {"theme": "dark"},
+                                                       "expected": {"theme": "light"}}, self.headers)
+            registered.result()
+        self.assertEqual(code, 200)
+        self.assertEqual(self.store.registry.active()["sample"].label, "CLI sample")
+        self.assertEqual(self.request("/api/settings")[1]["preferences"]["theme"], "dark")
 
     def test_configuration_registration_routes_share_the_effective_registry(self):
         (self.root / ".zshrc").write_text("# fixture\n")

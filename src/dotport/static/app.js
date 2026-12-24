@@ -7,6 +7,8 @@ let status;
 let page = "Configurations";
 let transferView = "Export";
 let generation = 0;
+let settingsDirty = false;
+let settingsSaving = false;
 const drafts = new Set();
 const activeEditors = new Set();
 
@@ -1027,33 +1029,167 @@ function importPage() {
 
 async function settings(currentGeneration) {
   heading("Settings", "Application preferences for this workspace.");
-  const logs = await api("/api/settings");
+  let current = await api("/api/settings");
   if (generation !== currentGeneration) return;
-  const stateDir = `${status.root.replace(/\/$/, "")}/.dotport`;
-  const rows = [
-    ["Application version", `v${status.version}`],
-    ["Configuration root", status.root],
-    ["Application configuration", `${stateDir}/config.ini`],
-    ["Application theme", document.documentElement.dataset.theme],
-    ["Editor theme", document.documentElement.dataset.editorTheme],
-    ["Editor engine", document.documentElement.dataset.editorEngine],
-    ["Syntax highlighting", document.documentElement.dataset.editorEngine === "native"
-      ? "Not available in native editor"
-      : document.documentElement.dataset.syntaxHighlighting === "true" ? "Enabled" : "Disabled"],
-    ["Log location", `${stateDir}/dotport.log`],
-    ["Log level", logs.log_level],
-    ["File logging preference", logs.file_logging ? "Enabled" : "Disabled"],
-    ["Log rotation", `${logs.max_bytes} bytes per file · ${logs.backup_count} rotated files`],
-  ];
-  const preferences = element("dl", undefined, "card preferences");
-  for (const [label, value] of rows) {
+
+  const form = element("form", undefined, "settings-form");
+  const sections = element("div", undefined, "settings-sections");
+  const appearance = card("Appearance");
+  const editor = card("Editor");
+  const logging = card("Logging");
+  const general = card("General");
+  const fields = new Map();
+  const pageSettings = document.documentElement.dataset;
+
+  function control(section, key, label, choices) {
+    const input = element(choices ? "select" : "input");
+    if (choices) input.append(...choices.map(([value, caption]) => option(value, caption)));
+    fields.set(key, input);
+    section.append(field(label, input));
+    return input;
+  }
+
+  const themes = [["light", "Light"], ["dark", "Dark"]];
+  control(appearance, "theme", "Application theme", themes);
+  control(editor, "editor_theme", "Editor theme", themes);
+  control(editor, "editor_engine", "Editor engine", [["codemirror", "CodeMirror"], ["native", "Native"]]);
+  control(editor, "syntax_highlighting", "Syntax highlighting").type = "checkbox";
+  const editorStatus = element("p", undefined, "settings-detail");
+  const reload = button("Reload this tab", () => {
+    if (confirmDiscard()) {
+      settingsDirty = false;
+      location.reload();
+    }
+  });
+  editor.append(editorStatus, reload);
+
+  control(logging, "log_level", "Log level", current.log_levels.map(level => [level, level]));
+  control(logging, "file_logging", "Persistent file logging").type = "checkbox";
+  const size = control(logging, "max_bytes", "Log rotation size (bytes)");
+  size.inputMode = "numeric";
+  size.pattern = "[0-9]+";
+  size.required = true;
+  const count = control(logging, "backup_count", "Retained log backups");
+  count.type = "number";
+  count.min = "1";
+  count.max = String(current.max_backup_count);
+  count.step = "1";
+  count.required = true;
+  const loggingStatus = element("p", undefined, "settings-detail");
+  logging.append(loggingStatus);
+
+  const info = element("dl", undefined, "preferences");
+  for (const [label, value] of [
+    ["Application version", `v${current.version}`],
+    ["Configuration root", current.root],
+    ["Application configuration", current.config_path],
+    ["Log location", current.log_path],
+  ]) {
     const row = element("div");
     const description = element("dd");
     description.append(element("code", value));
     row.append(element("dt", label), description);
-    preferences.append(row);
+    info.append(row);
   }
-  panel.append(preferences, element("p", "Edit config.ini and restart DotPort to apply changes. Use dotport --root PATH ui to manage a different directory."));
+  general.append(info);
+
+  const warning = element("p", undefined, "settings-detail settings-warning");
+  const feedback = element("p", undefined, "settings-detail");
+  feedback.setAttribute("role", "status");
+  const error = element("p", undefined, "registration-error");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  const save = element("button", "Save Settings", "primary");
+  save.type = "submit";
+  const cancel = button("Cancel", () => {
+    fill();
+    error.hidden = true;
+    update("Unsaved changes discarded.");
+  }, false, () => !settingsDirty || settingsSaving);
+  const actions = element("div", undefined, "bar settings-actions");
+  actions.append(save, cancel, feedback);
+
+  function fill() {
+    for (const [key, input] of fields) {
+      if (input.type === "checkbox") input.checked = current.preferences[key];
+      else input.value = String(current.preferences[key]);
+    }
+  }
+
+  function values() {
+    return Object.fromEntries(Array.from(fields, ([key, input]) => [
+      key, input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value,
+    ]));
+  }
+
+  function applyAppearance() {
+    const saved = current.preferences;
+    pageSettings.theme = saved.theme;
+    pageSettings.editorTheme = saved.editor_theme;
+    pageSettings.syntaxHighlighting = String(saved.syntax_highlighting);
+  }
+
+  function update(message) {
+    const draft = values();
+    settingsDirty = Object.keys(draft).some(key => draft[key] !== current.preferences[key]);
+    save.disabled = cancel.disabled = !settingsDirty || settingsSaving;
+    feedback.textContent = message ?? (settingsDirty ? "Unsaved changes." : "No unsaved changes.");
+    const engine = pageSettings.editorEngine === "native" ? "Native" : "CodeMirror";
+    const enginePending = pageSettings.editorEngine !== current.preferences.editor_engine;
+    editorStatus.textContent = `Editor engine in this tab: ${engine}. `
+      + (enginePending ? "Reload this tab to apply the saved engine." : "Engine changes take effect after reloading this tab.")
+      + (engine === "Native" ? " The native editor does not use syntax highlighting." : "");
+    reload.hidden = !enginePending;
+    reload.disabled = settingsSaving;
+    const override = current.log_level_override ? " (command-line override)" : "";
+    loggingStatus.textContent = `Running log level: ${current.log_level}${override}. `
+      + (current.logging_restart_required ? "Restart DotPort to apply saved logging changes."
+        : "Logging changes take effect after restarting DotPort.");
+    warning.textContent = current.warning || "";
+    warning.hidden = !current.warning;
+  }
+
+  form.addEventListener("input", () => {
+    error.hidden = true;
+    update();
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!settingsDirty || settingsSaving) return;
+    if (!/^\d+$/.test(size.value) || /^0+$/.test(size.value)) {
+      error.textContent = "Enter a positive whole number of bytes for log rotation.";
+      error.hidden = false;
+      size.focus();
+      return;
+    }
+    const changed = Object.entries(values()).filter(([key, value]) => value !== current.preferences[key]);
+    const changes = Object.fromEntries(changed);
+    const expected = Object.fromEntries(changed.map(([key]) => [key, current.preferences[key]]));
+    settingsSaving = true;
+    error.hidden = true;
+    for (const input of fields.values()) input.disabled = true;
+    update("Saving settings…");
+    let outcome;
+    try {
+      current = await api("/api/settings", {changes, expected});
+      applyAppearance();
+      fill();
+      outcome = "Settings saved.";
+    } catch (failure) {
+      error.textContent = failure.message;
+      error.hidden = false;
+    } finally {
+      settingsSaving = false;
+      for (const input of fields.values()) input.disabled = false;
+      update(outcome);
+    }
+  });
+  sections.append(appearance, editor, logging, general);
+  form.append(warning, sections, error, actions);
+  panel.append(form);
+  applyAppearance();
+  fill();
+  update();
 }
 
 function helpPage() {
@@ -1064,8 +1200,8 @@ function helpPage() {
     ["Find and edit configurations", "Search across Managed, Discovered and Missing by category, tool, name or path. Open a file in Managed to edit it or change its registration. Manage a candidate in Discovered, or use Add File for a custom path. Registration never creates a file. To create a managed file, open its row in Missing and choose Create file or Create from template when offered. Saving a change backs up the previous contents. If the file changed on disk, copy your draft before refreshing, then reconcile the changes before saving."],
     ["Backups and restoration", "Use Back up on-disk file in an editor to create a manual backup. In Backups, select Restore to recover earlier contents or Undo creation to remove a file created by DotPort. Confirm the target before proceeding."],
     ["Export and import", "In Transfer → Export, select files, review their contents and download the ZIP. Exports are not encrypted. In Transfer → Import, open a DotPort ZIP or legacy JSON manifest, preview the plan, and apply selected changes. Replaced files are backed up."],
-    ["Application configuration and themes", "Settings shows the path to config.ini. Set theme = light or theme = dark in [ui] for the application and in [editor] for the editor. Restart DotPort to apply changes. The editor defaults to dark with CodeMirror and syntax highlighting. In [editor], set engine = native for a plain textarea, or syntax_highlighting = false to keep CodeMirror without syntax colors."],
-    ["Logging", "Settings shows the log path and preferences. The [logging] section controls level, file_logging, max_bytes and backup_count. If file logging is disabled or unavailable, use console diagnostics."],
+    ["Application configuration and themes", "Use Settings to save themes, editor engine and syntax highlighting in config.ini. Theme changes apply to this tab. Reload the tab to switch editor engines; the native editor does not use syntax highlighting."],
+    ["Logging", "Use Settings to configure log level, persistent logging, rotation size and retained backups. Restart DotPort after saving logging changes. If file logging is disabled or unavailable, use console diagnostics."],
     ["Troubleshooting", "If the page cannot connect, check that the server is still running and use its exact URL. Run dotport doctor to inspect supported paths. If a link is broken, fix it outside DotPort and refresh."],
   ];
   const topicsCard = element("div", undefined, "card help-topics");
@@ -1101,6 +1237,7 @@ async function render(openId) {
   for (const editor of activeEditors) editor.destroy();
   activeEditors.clear();
   drafts.clear();
+  settingsDirty = false;
   panel.replaceChildren();
   navigation.replaceChildren();
   for (const name of ["Configurations", "Backups", "Transfer", "Settings", "Help"]) {
@@ -1122,6 +1259,8 @@ async function render(openId) {
 }
 
 function confirmDiscard() {
+  if (settingsSaving) return false;
+  if (settingsDirty) return confirm("Discard unsaved settings?");
   return !drafts.size || confirm("Discard unsaved configuration edits?");
 }
 
@@ -1136,7 +1275,7 @@ async function refresh({confirmDrafts = false, nextTab, openId} = {}) {
 }
 
 window.addEventListener("beforeunload", event => {
-  if (drafts.size) {
+  if (drafts.size || settingsDirty || settingsSaving) {
     event.preventDefault();
     event.returnValue = "";
   }

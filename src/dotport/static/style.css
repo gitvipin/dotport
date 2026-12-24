@@ -256,3 +256,18 @@ label[for="catalog-search"] { font-weight: 600; }
 .backup-version { border-top: 1px solid var(--border); padding: 10px 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .backup-version:last-child { padding-bottom: 0; }
 .backup-dialog { width: min(48rem, calc(100% - 24px)); margin: auto; overflow-wrap: anywhere; }
+
+.settings-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 950px) {
+  .settings-sections { grid-template-columns: 1fr; }
+}
+.settings-sections > .card { margin: 0; min-width: 0; }
+.settings-sections .registration-field { margin-block: 12px; }
+.settings-sections .registration-field:has(input[type="checkbox"]) { display: flex; align-items: center; gap: 10px; }
+.settings-sections .registration-field input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--accent); }
+.settings-sections .preferences { margin-bottom: 0; }
+.settings-sections code { overflow-wrap: anywhere; }
+.settings-detail { color: var(--muted); font-size: .9rem; }
+.settings-warning { border-left: 3px solid var(--accent); padding-left: 12px; }
+.settings-actions { margin-top: 14px; }
+.settings-actions p { margin: 0; }

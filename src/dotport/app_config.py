@@ -5,6 +5,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import errno
 import fcntl
+from io import StringIO
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ from uuid import uuid4
 from pali import ConfigManager, Parameter
 
 from .app_logging import LOG_LEVELS, _DIRECTORY, open_root
+from .config import ConfigError
 
 DEFAULT_THEME = "light"
 DEFAULT_EDITOR_THEME = "dark"
@@ -27,6 +29,16 @@ DEFAULT_MAX_BYTES = 1048576
 DEFAULT_BACKUP_COUNT = 3
 _MAX_BACKUP_COUNT = 1000
 _FILENAME = "config.ini"
+_PREFERENCES = {
+    "theme": ("ui", "theme", "Application theme", _THEMES),
+    "editor_theme": ("editor", "theme", "Editor theme", _THEMES),
+    "editor_engine": ("editor", "engine", "Editor engine", _EDITOR_ENGINES),
+    "syntax_highlighting": ("editor", "syntax_highlighting", "Syntax highlighting", bool),
+    "log_level": ("logging", "level", "Log level", LOG_LEVELS),
+    "file_logging": ("logging", "file_logging", "Persistent file logging", bool),
+    "max_bytes": ("logging", "max_bytes", "Log rotation size", str),
+    "backup_count": ("logging", "backup_count", "Retained log backups", int),
+}
 
 
 class _UnsafeConfig(ValueError):
@@ -141,8 +153,14 @@ def read_registry_ini(root):
     return manager
 
 
+def _ini_text(manager):
+    stream = StringIO()
+    manager.write(stream)
+    return stream.getvalue()
+
+
 @contextmanager
-def edit_registry_ini(root):
+def edit_config_ini(root, *, skip_unchanged=False):
     """Read, update and publish the INI under the same lock as initialization."""
     with _config_directory(root, exclusive=True, create=True) as directory:
         _require_config_owner(directory)
@@ -152,7 +170,10 @@ def edit_registry_ini(root):
         except FileNotFoundError:
             current = None
             manager = _default_ini()
+        before = _ini_text(manager) if skip_unchanged else None
         yield manager
+        if skip_unchanged and before == _ini_text(manager):
+            return
         with ExitStack() as stack:
             parent = open_root(stack, root)
             present = os.stat(".dotport", dir_fd=parent, follow_symlinks=False)
@@ -218,8 +239,7 @@ def _publish_ini(directory, manager, *, expected=None):
             pass
 
 
-def load_app_config(root: Path | str | None = None, *, initialize: bool = False) -> AppConfig:
-    """Return effective preferences, optionally creating the default INI if absent."""
+def _preference_manager():
     manager = ConfigManager(required=False, param_vals={
         "level": Parameter("level", DEFAULT_LOG_LEVEL, str),
         "file_logging": Parameter("file_logging", True, bool),
@@ -227,6 +247,12 @@ def load_app_config(root: Path | str | None = None, *, initialize: bool = False)
         "backup_count": Parameter("backup_count", DEFAULT_BACKUP_COUNT, int),
     })
     manager.optionxform = str.lower  # ConfigParser's standard option casing.
+    return manager
+
+
+def load_app_config(root: Path | str | None = None, *, initialize: bool = False) -> AppConfig:
+    """Return effective preferences, optionally creating the default INI if absent."""
+    manager = _preference_manager()
     try:
         directory = (Path.home() if root is None else Path(root)).absolute()
     except (OSError, RuntimeError, ValueError):
@@ -251,6 +277,10 @@ def load_app_config(root: Path | str | None = None, *, initialize: bool = False)
     except ValueError:
         return _fallback("invalid configuration path")
 
+    return _effective_config(manager)
+
+
+def _effective_config(manager):
     # Ensure the section exists even in a DEFAULT-only file. Don't insert a
     # level into the section: that would mask a level inherited from DEFAULT.
     for section in ("logging", "ui", "editor"):
@@ -299,3 +329,78 @@ def _fallback(reason):
         warning=f".dotport/config.ini: {reason}; using default {DEFAULT_LOG_LEVEL} and console only",
         file_logging=False,
     )
+
+
+def editable_preferences(config):
+    values = {key: getattr(config, key) for key in _PREFERENCES}
+    # Keep the existing positive-integer range without browser Number rounding.
+    values["max_bytes"] = str(config.max_bytes)
+    return values
+
+
+def _preferences_from_ini(manager):
+    parsed = _preference_manager()
+    parsed.read_string(_ini_text(manager))
+    return _effective_config(parsed)
+
+
+def _setting_value(key, value):
+    _, _, label, expected = _PREFERENCES[key]
+    if key == "max_bytes":
+        try:
+            if type(value) is str and value.isascii() and value.isdecimal() and int(value) > 0:
+                return str(int(value))
+        except ValueError:
+            pass
+        raise ConfigError(f"{label} must be a positive whole number of bytes.")
+    if expected is bool:
+        if type(value) is bool:
+            return str(value).lower()
+        raise ConfigError(f"{label} must be enabled or disabled.")
+    if expected is int:
+        if type(value) is int and 1 <= value <= _MAX_BACKUP_COUNT:
+            return str(value)
+        raise ConfigError(f"{label} must be a whole number from 1 to {_MAX_BACKUP_COUNT}.")
+    if type(value) is str and value in expected:
+        return value
+    raise ConfigError(f"{label} must be one of: {', '.join(sorted(expected))}.")
+
+
+def update_app_preferences(root, changes, expected):
+    """Patch only reviewed settings, using the registry's atomic INI transaction."""
+    if (not isinstance(changes, dict) or not isinstance(expected, dict)
+            or changes.keys() != expected.keys() or not changes.keys() <= _PREFERENCES.keys()):
+        raise ConfigError("Submit only supported settings and their previously read values.")
+    updates = {key: _setting_value(key, value) for key, value in changes.items()}
+    previous = {key: _setting_value(key, value) for key, value in expected.items()}
+    if updates == previous:
+        return load_app_config(root)
+    try:
+        with edit_config_ini(root, skip_unchanged=True) as manager:
+            current = _preferences_from_ini(manager)
+            values = editable_preferences(current)
+            for key, value in updates.items():
+                actual = _setting_value(key, values[key])
+                if actual == value:
+                    continue
+                section, option, label, _ = _PREFERENCES[key]
+                if actual != previous[key]:
+                    raise ConfigError(f"{label} changed on disk. Refresh Settings before saving again.")
+                if not manager.has_section(section):
+                    manager.add_section(section)
+                # Preserve unrelated casing, but don't duplicate an existing
+                # option read case-insensitively by the preferences loader.
+                for spelling in manager.options(section):
+                    if spelling.lower() == option:
+                        manager.remove_option(section, spelling)
+                manager.set_param(option, value, section=section)
+            result = _preferences_from_ini(manager)
+    except ConfigError:
+        raise
+    except (ConfigParserError, UnicodeError):
+        raise ConfigError("Settings were not saved. Correct the malformed UTF-8 INI in .dotport/config.ini, then refresh.") from None
+    except _UnsafeConfig as exc:
+        raise ConfigError(f"Settings were not saved: {exc}. Check .dotport/config.ini and refresh.") from None
+    except (OSError, ValueError):
+        raise ConfigError("Settings were not saved. Check the ownership and permissions of .dotport/config.ini, then refresh and retry.") from None
+    return result

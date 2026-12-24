@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 
-from .app_config import edit_registry_ini, read_registry_ini
+from .app_config import edit_config_ini, read_registry_ini
 from .catalog import Target, known_targets, targets
 from .config import ConfigError, _parts, _private_discovery_path
 
@@ -118,7 +118,7 @@ class Registry:
     def _change(self, key, transform):
         _validate_id(key)
         try:
-            with edit_registry_ini(self.store.config_root) as manager:
+            with edit_config_ini(self.store.config_root) as manager:
                 entries = _read_registrations(manager)
                 entry = transform(entries)
                 _write_registration(manager, key, entry)

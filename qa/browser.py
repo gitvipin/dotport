@@ -316,8 +316,9 @@ def check_browser(page, url, root, out, engine):
     nav.get_by_role("button", name="Settings").click()
     expect(page.get_by_text(str(root / ".dotport/config.ini"), exact=True)).to_be_visible()
     expect(page.get_by_text(str(root / ".dotport/dotport.log"), exact=True)).to_be_visible()
-    expect(page.get_by_text("light", exact=True)).to_be_visible()
-    expect(page.get_by_text("DEBUG", exact=True)).to_be_visible()
+    expect(page.get_by_label("Application theme")).to_have_value("light")
+    expect(page.get_by_role("combobox", name="Log level", exact=True)).to_have_value("DEBUG")
+    expect(page.get_by_text("Running log level: DEBUG.", exact=False)).to_be_visible()
     shot("09-settings")
 
     nav.get_by_role("button", name="Help").click()
@@ -404,10 +405,8 @@ def check_theme(browser, root, ini, data, app_theme, editor_theme, out, *, warns
         if app_theme == editor_theme == "light" and not warns and not fallback:
             page.screenshot(path=out / "12-light-app-light-editor.png", animations="disabled")
         page.get_by_role("button", name="Settings", exact=True).click()
-        expect(page.locator(".preferences > div").filter(has_text="Application theme")
-               .locator("dd")).to_have_text(app_theme)
-        expect(page.locator(".preferences > div").filter(has_text="Editor theme")
-               .locator("dd")).to_have_text(editor_theme)
+        expect(page.get_by_label("Application theme")).to_have_value(app_theme)
+        expect(page.get_by_label("Editor theme")).to_have_value(editor_theme)
         assert not errors, errors
         assert not external, external
     assert ini.read_bytes() == data
@@ -970,6 +969,119 @@ def check_backup_recovery(browser, root, out, theme):
     print(f"PASS ({theme}): backup inventory, search, preview, confirm, disabled and missing recovery")
 
 
+def check_editable_settings(browser, root, out):
+    populate(root)
+    ini = root / ".dotport" / "config.ini"
+    ini.parent.mkdir(mode=0o700)
+    initial = b"# settings fixture\n[unrelated]\noption = keep\n"
+    ini.write_bytes(initial)
+    with running_server(root) as url, browser.new_context(viewport={"width": 1440, "height": 900}) as context:
+        page = context.new_page()
+        errors, external = monitor(page, url)
+        page.goto(url)
+
+        def nav(name):
+            return page.get_by_role("navigation", name="Primary").get_by_role("button", name=name, exact=True)
+
+        def control(label):
+            if label in ("Application theme", "Editor theme", "Editor engine", "Log level"):
+                return page.get_by_role("combobox", name=label, exact=True)
+            return page.get_by_label(label, exact=True)
+
+        nav("Settings").click()
+        for title in ("Appearance", "Editor", "Logging", "General"):
+            expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
+        app_theme = control("Application theme")
+        save = page.get_by_role("button", name="Save Settings")
+        expect(app_theme).to_have_value("light")
+        expect(save).to_be_disabled()
+        assert ini.read_bytes() == initial
+        page.screenshot(path=out / "m07d-light-settings.png", animations="disabled", full_page=True)
+        app_theme.select_option("dark")
+        expect(page.get_by_text("Unsaved changes.", exact=True)).to_be_visible()
+        expect(page.locator("html")).to_have_css("color-scheme", "light")
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        nav("Help").click()
+        expect(app_theme).to_have_value("dark")
+        with page.expect_event("dialog") as refresh_dialog:
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            page.get_by_role("button", name="Refresh", exact=True).click()
+        assert "Discard unsaved settings" in refresh_dialog.value.message
+        expect(app_theme).to_have_value("dark")
+        page.get_by_role("button", name="Cancel", exact=True).click()
+        expect(app_theme).to_have_value("light")
+        expect(save).to_be_disabled()
+        assert ini.read_bytes() == initial
+        app_theme.select_option("dark")
+        page.once("dialog", lambda dialog: dialog.accept())
+        nav("Help").click()
+        expect(page.get_by_role("heading", name="Help", exact=True)).to_be_visible()
+        assert ini.read_bytes() == initial
+        nav("Settings").click()
+
+        app_theme.select_option("dark")
+        control("Editor theme").select_option("light")
+        control("Syntax highlighting").uncheck()
+        rotation = control("Log rotation size (bytes)")
+        rotation.fill("0")
+        save.click()
+        expect(page.get_by_role("alert")).to_contain_text("Enter a positive whole number")
+        assert ini.read_bytes() == initial
+        rotation.fill("2097152")
+        control("Log level").select_option("WARNING")
+        control("Persistent file logging").uncheck()
+        control("Retained log backups").fill("7")
+        save.click()
+        expect(page.get_by_text("Settings saved.", exact=True)).to_be_visible()
+        expect(page.locator("html")).to_have_css("color-scheme", "dark")
+        expect(page.get_by_text("Restart DotPort to apply saved logging changes.", exact=False)).to_be_visible()
+        assert b"option = keep" in ini.read_bytes()
+
+        nav("Config Files").click()
+        page.get_by_role("searchbox", name="Search configurations").fill("Git XDG preferences")
+        row = page.locator(".catalog-file:visible")
+        row.locator("summary").click()
+        expect(row.locator(".cm-editor")).to_be_visible()
+        expect(row.get_by_role("textbox")).to_have_css("color-scheme", "light")
+        expect(row.locator("[class*='tok-']")).to_have_count(0)
+        nav("Settings").click()
+        control("Editor engine").select_option("native")
+        save.click()
+        expect(page.get_by_text("Settings saved.", exact=True)).to_be_visible()
+        expect(page.locator("html")).to_have_attribute("data-editor-engine", "codemirror")
+        expect(page.get_by_text("Reload this tab to apply the saved engine.", exact=False)).to_be_visible()
+        with page.expect_navigation():
+            page.get_by_role("button", name="Reload this tab", exact=True).click()
+        expect(page.locator("html")).to_have_attribute("data-editor-engine", "native")
+        page.get_by_role("searchbox", name="Search configurations").fill("Git XDG preferences")
+        row.locator("summary").click()
+        expect(row.locator("textarea")).to_be_visible()
+        nav("Settings").click()
+        expect(control("Editor engine")).to_have_value("native")
+        expect(control("Log level")).to_have_value("WARNING")
+        expect(page.get_by_text("Running log level: INFO.", exact=False)).to_be_visible()
+        page.screenshot(path=out / "m07d-dark-settings.png", animations="disabled", full_page=True)
+        page.set_viewport_size({"width": 320, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=out / "m07d-mobile-settings.png", animations="disabled", full_page=True)
+        assert not errors and not external, (errors, external)
+
+    with running_server(root) as url, browser.new_context() as context:
+        page = context.new_page()
+        page.goto(url)
+        nav("Settings").click()
+        expect(control("Application theme")).to_have_value("dark")
+        expect(control("Editor theme")).to_have_value("light")
+        expect(control("Editor engine")).to_have_value("native")
+        expect(control("Syntax highlighting")).not_to_be_checked()
+        expect(control("Persistent file logging")).not_to_be_checked()
+        expect(control("Log rotation size (bytes)")).to_have_value("2097152")
+        expect(control("Retained log backups")).to_have_value("7")
+        expect(page.get_by_text("Running log level: WARNING.", exact=False)).to_be_visible()
+        expect(page.get_by_text("Restart DotPort to apply saved logging changes.", exact=False)).to_have_count(0)
+    print("PASS: editable Settings, validation, draft protection, live appearance, reload and restart persistence")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", type=Path)
@@ -1022,6 +1134,7 @@ def main():
                 check_transfer_selection(browser, Path(folder) / f"transfer-{theme}", out, theme)
                 check_backup_recovery(browser, Path(folder) / f"backups-{theme}", out, theme)
             check_import_registration(browser, Path(folder) / "portable-registration")
+            check_editable_settings(browser, Path(folder) / "editable-settings", out)
         finally:
             browser.close()
 
