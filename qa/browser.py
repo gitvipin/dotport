@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from importlib.metadata import version
 import os
 import re
 from pathlib import Path
@@ -24,7 +25,24 @@ sys.path.insert(0, str(REPO / "tests"))
 from qa_fixtures import CONTENTS, populate
 
 
-NAV_ITEMS = ["Configurations", "Backups", "Transfer", "Settings", "Help"]
+NAV_ITEMS = ["Config Files", "Backups", "Transfer", "Settings", "Help"]
+
+
+def check_brand(page, url):
+    brand = page.locator(".brand")
+    expect(brand.locator(".brand-name")).to_have_text(f"DotPort v{version('dotport')}")
+    expect(brand.get_by_text(f"v{version('dotport')}", exact=True)).to_be_visible()
+    expect(brand.get_by_text("Your environment. Everywhere.", exact=True)).to_be_visible()
+    logo = brand.locator("img")
+    expect(logo).to_have_css("width", "40px")
+    logo.evaluate("(img) => img.decode()")
+    favicon = page.locator('link[rel="icon"]')
+    expect(favicon).to_have_attribute("href", "/icon.svg")
+    expect(favicon).to_have_attribute("type", "image/svg+xml")
+    expect(logo).to_have_js_property("currentSrc", url + "/icon.svg")
+    response = page.request.get(url + "/icon.svg")
+    assert response.ok and response.headers["content-type"].startswith("image/svg+xml")
+    assert b"<circle" in response.body()
 
 
 def monitor(page, url):
@@ -67,21 +85,26 @@ def check_browser(page, url, root, out, engine):
     assert 'data-theme="light" data-editor-theme="dark"' in response.text()
     assert f'data-editor-engine="{engine}"' in response.text()
     expect(page.locator("html")).to_have_css("color-scheme", "light")
-    expect(page.get_by_text(f"v{__version__}", exact=True)).to_be_visible()
-    expect(page.get_by_text("Your environment. Everywhere.", exact=True)).to_be_visible()
+    check_brand(page, url)
     nav = page.get_by_role("navigation", name="Primary")
     expect(nav.get_by_role("button")).to_have_text(NAV_ITEMS)
+    icons = nav.locator("svg[aria-hidden=true]")
+    expect(icons).to_have_count(5)
+    expect(icons.first).to_have_css("width", "20px")
+    assert len(set(icons.locator("path").evaluate_all("(paths) => paths.map(path => path.getAttribute('d'))"))) == 5
 
     page.keyboard.press("Tab")
     expect(page.get_by_role("link", name="Skip to content")).to_be_focused()
     page.keyboard.press("Tab")
-    expect(nav.get_by_role("button", name="Configurations")).to_be_focused()
+    expect(nav.get_by_role("button", name="Config Files")).to_be_focused()
+    expect(nav.get_by_role("button", name="Config Files")).to_have_attribute("aria-current", "page")
+    expect(nav.get_by_role("button", name="Config Files")).to_have_css("outline-style", "solid")
     page.keyboard.press("Tab")
     expect(nav.get_by_role("button", name="Backups")).to_be_focused()
     page.keyboard.press("Enter")
     expect(page.get_by_role("heading", name="Backups", exact=True)).to_be_visible()
     expect(page.locator("#panel")).to_be_focused()
-    nav.get_by_role("button", name="Configurations").click()
+    nav.get_by_role("button", name="Config Files").click()
     search = page.get_by_role("searchbox", name="Search configurations")
     expect(page.get_by_role("tab", name="Managed (13)")).to_have_attribute("aria-selected", "true")
     categories = page.locator(".catalog-category")
@@ -306,7 +329,7 @@ def check_browser(page, url, root, out, engine):
             nav.get_by_role("button", name=name, exact=True).click()
             expect(page.get_by_role("heading", name=name, exact=True)).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, name)
-        nav.get_by_role("button", name="Configurations").click()
+        nav.get_by_role("button", name="Config Files").click()
         expect(page.get_by_text(f"v{__version__}", exact=True)).to_be_visible()
         expect(page.get_by_text("Your environment. Everywhere.", exact=True)).to_be_visible()
     shot("11-mobile-configurations")
@@ -467,6 +490,26 @@ def check_registration(browser, root, out, engine, theme):
                 if response.status == 400 else None)
         page.goto(url)
         expect(page.locator("html")).to_have_css("color-scheme", theme)
+        check_brand(page, url)
+        nav = page.get_by_role("navigation", name="Primary")
+        expect(nav.get_by_role("button")).to_have_text(NAV_ITEMS)
+        shot(f"m06-{theme}-desktop", full_page=False)
+        if theme == "light":
+            preview = page.locator(".brand img")
+            preview.evaluate("(img) => { img.width = 16; img.height = 16; }")
+            preview.screenshot(path=out / "m06-favicon-16px.png")
+            preview.evaluate("(img) => { img.width = 40; img.height = 40; }")
+        page.set_viewport_size({"width": 320, "height": 844})
+        for name in [*NAV_ITEMS[1:], NAV_ITEMS[0]]:
+            link = nav.get_by_role("button", name=name, exact=True)
+            link.click()
+            expect(link).to_have_attribute("aria-current", "page")
+            expect(page.get_by_role("heading", name=name, exact=True)).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (theme, name)
+        expect(page.locator(".brand").get_by_text("Your environment. Everywhere.", exact=True)).to_be_visible()
+        page.evaluate("window.scrollTo(0, 0)")
+        shot(f"m06-{theme}-mobile", full_page=False)
+        page.set_viewport_size({"width": 1440, "height": 900})
         expect(tab("Managed")).to_have_attribute("aria-selected", "true")
         expect(tab("Discovered")).to_have_text("Discovered (2)")
         expect(page.get_by_text("Local Git overrides", exact=True)).to_have_count(0)
@@ -569,7 +612,7 @@ def check_registration(browser, root, out, engine, theme):
         nav.get_by_role("button", name="Backups").click()
         expect(page.get_by_role("heading", name=custom.name, exact=True)).to_be_visible()
         expect(page.get_by_role("button", name="Restore", exact=True)).to_have_count(0)
-        nav.get_by_role("button", name="Configurations").click()
+        nav.get_by_role("button", name="Config Files").click()
         tab("Discovered").click()
         page.get_by_role("button", name="Re-enable", exact=True).click()
         expect(tab("Managed")).to_have_attribute("aria-selected", "true")

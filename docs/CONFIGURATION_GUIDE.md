@@ -105,7 +105,7 @@ bits. macOS and unsupported environments use console diagnostics only.
 
 Paths are relative to the selected root (usually your home). Files can be missing and developer tools do not need to be installed. The table lists the default registrations; use `dotport files list` for the effective registry, including disabled entries. DotPort manages whole UTF-8 text files without parsing or reformatting tool syntax.
 
-In **Configurations**, the **Managed** tab groups enabled, non-missing
+In **Config Files**, the **Managed** tab groups enabled, non-missing
 registrations by category and tool. The **Discovered** tab lists eligible files
 that aren't actively managed. The **Missing** tab lists absent paths, including
 known paths that aren't registered. See the [user guide](USER_GUIDE.md#manage-configurations)

@@ -4,7 +4,7 @@
 
 ## Edit or recover settings
 
-Open **Configurations → Managed**, expand a category, and choose a file. Edit its text and select **Save**. Loading a template replaces the whole file. The editor never runs or sources what it displays.
+Open **Config Files → Managed**, expand a category, and choose a file. Edit its text and select **Save**. Loading a template replaces the whole file. The editor never runs or sources what it displays.
 
 ## Manage configurations
 

@@ -18,11 +18,12 @@ function element(tag, content, className) {
 }
 
 const iconPaths = {
-  Configurations: "M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4",
-  Backups: "M3 12a9 9 0 1 0 3-7M3 4v6h6m3-3v5l3 2",
-  Transfer: "M3 8h17l-4-4m5 12H4l4 4",
-  Settings: "M4 7h16M4 17h16M8 4v6m8 4v6",
-  Help: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3h.01",
+  Configurations: "M7 3h8l5 5v13H7zM15 3v5h5M4 18V6m6 7h7m-7 4h7",
+  Backups: "M3 4h18v5H3zM5 9v11h14V9m-9 4h4",
+  Transfer: "M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4",
+  Settings: "M10 3h4l.5 3 1.5.9 2.9-1 2 3.4-2.4 2v1.7l2.4 2-2 3.4-2.9-1-1.5.9-.5 3h-4l-.5-3-1.5-.9-2.9 1-2-3.4 2.4-2v-1.7l-2.4-2 2-3.4 2.9 1 1.5-.9zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0z",
+  Help: "M12 6C9 3 5 3 3 4v14c3-1 6 0 9 2 3-2 6-3 9-2V4c-2-1-6-1-9 2zm0 0v14",
+  Catalog: "M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4",
   Shell: "M3 5h18v14H3zM7 9l3 3-3 3m6 0h4",
   "Development tools": "m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18",
   Editors: "M3 4h18v16H3zM3 8h18m-13 4h8m-8 4h5",
@@ -417,7 +418,7 @@ function candidateRow(item) {
 }
 
 function configurationBrowser(currentGeneration, openId) {
-  heading("Configurations", "Find and manage your local tool settings.");
+  heading("Config Files", "Find and manage your local tool settings.");
   const tabItems = {
     Managed: status.targets.filter(item => item.status !== "missing"),
     Discovered: [...status.candidates, ...status.registrations.filter(item => !item.enabled)].filter(readable),
@@ -480,7 +481,7 @@ function configurationBrowser(currentGeneration, openId) {
     if (catalogTab === "Managed" && tools.some(tool => tool !== "Custom")) {
       description.append(element("span", tools.join(" · "), "category-tools"));
     }
-    summary.append(Object.hasOwn(iconPaths, category) ? icon(category) : icon("Configurations"),
+    summary.append(Object.hasOwn(iconPaths, category) ? icon(category) : icon("Catalog"),
       description, count);
     section.append(summary);
     section.open = catalogTab === "Discovered" || items.some(item => item.id === openId);
@@ -862,7 +863,7 @@ async function render(openId) {
   panel.replaceChildren();
   navigation.replaceChildren();
   for (const name of ["Configurations", "Backups", "Transfer", "Settings", "Help"]) {
-    const tab = button(name, async () => {
+    const tab = button(name === "Configurations" ? "Config Files" : name, async () => {
       if (name === page || registryBusy || !confirmDiscard()) return;
       page = name;
       await render();

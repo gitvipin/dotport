@@ -43,6 +43,7 @@ body { margin: 0; }
   padding: 15px clamp(16px, 3vw, 36px);
 }
 .brand { display: flex; align-items: center; gap: 12px; }
+.brand img { display: block; flex: none; }
 .brand-name { font-size: 21px; font-weight: 750; letter-spacing: -.03em; }
 .brand p { margin: 0; font-size: 13px; }
 .version, .local { color: var(--muted); font-size: 12px; font-weight: 500; letter-spacing: 0; }
@@ -50,7 +51,7 @@ body { margin: 0; }
 .workspace { display: grid; grid-template-columns: 226px minmax(0, 1fr); min-height: calc(100vh - 82px); }
 .sidebar { background: var(--surface); border-right: 1px solid var(--border); padding: 20px 14px; }
 nav { display: flex; flex-wrap: wrap; gap: 5px; }
-.sidebar nav { display: grid; }
+.sidebar nav { display: grid; gap: 6px; }
 button {
   font: inherit;
   cursor: pointer;
@@ -65,6 +66,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 nav button { display: inline-flex; align-items: center; gap: 9px; text-align: left; }
 .sidebar button { border-color: transparent; color: var(--muted); }
+.sidebar button:hover { color: var(--ink); }
+.sidebar button .icon { width: 20px; height: 20px; stroke-width: 1.75; }
 nav button:hover { background: var(--inset); }
 nav button[aria-current="page"] { background: var(--selected); color: var(--accent); font-weight: 650; }
 .icon {
@@ -148,6 +151,7 @@ td button { margin-top: 6px; }
   .content { padding-top: 20px; }
 }
 @media (max-width: 460px) {
+  .brand { gap: 10px; }
   .masthead .local { display: none; }
   .catalog-category > summary { grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 10px; }
   .catalog-category > summary::after { grid-column: 3; grid-row: 1; }
