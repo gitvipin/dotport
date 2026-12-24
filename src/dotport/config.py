@@ -12,9 +12,14 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+from time import time
 from uuid import uuid4
 
+from pali import getLogger
+
 from .catalog import targets
+
+_LOG = getLogger(__name__)
 
 
 class ConfigError(ValueError):
@@ -22,9 +27,31 @@ class ConfigError(ValueError):
 
 
 _STATE = ".dotport-backups"
-APP_STATE = ".dotport"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _UNSET = object()
+
+_PRIVATE_TRANSFER_COMPONENTS = {
+    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".git-credentials",
+    ".netrc", ".npmrc", ".pypirc", "auth.json", ".credentials.json",
+    "credentials", "credentials.json", "secrets.json", "keyrings",
+    "sessions", "history", "history.jsonl", ".bash_history", ".zsh_history",
+    "workspacestorage", "globalstorage", "hosts.yml", ".claude.json",
+}
+_PRIVATE_DISCOVERY_COMPONENTS = _PRIVATE_TRANSFER_COMPONENTS | {
+    ".dotport", "auth-secrets.json", "session-state", "command-history-state",
+    "byok-config.json", "tokens.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+}
+
+
+def _private_discovery_path(parts):
+    # SSH's client configuration is eligible; other SSH files are not.
+    names = tuple(part.lower() for part in parts)
+    if names in ((".ssh",), (".ssh", "config")):
+        return False
+    if names == (".copilot", "config.json"):
+        return True  # Internal state, not user-editable settings.
+    return (bool(_PRIVATE_DISCOVERY_COMPONENTS.intersection(names))
+            or names[-1].endswith((".pem", ".key", ".p12", ".pfx")))
 
 
 @dataclass(frozen=True)
@@ -56,7 +83,7 @@ def _parts(target: str) -> tuple[str, ...]:
     path = PurePosixPath(target)
     if (
         not path.parts or path.is_absolute() or ".." in path.parts
-        or {_STATE, APP_STATE}.intersection(path.parts) or "\0" in target
+        or {_STATE, ".dotport"}.intersection(part.lower() for part in path.parts) or "\0" in target
     ):
         raise ConfigError("Expected a relative configuration path within the root")
     return path.parts
@@ -90,7 +117,7 @@ def _signature(file: _File | None) -> tuple | None:
 
 
 def _replace(directory: int, name: str, data: bytes, mode: int, expected: _File | None,
-             check_location=None) -> None:
+             check_location=None, *, no_replace=False) -> None:
     temporary = f".dotport-{uuid4().hex}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
@@ -103,7 +130,7 @@ def _replace(directory: int, name: str, data: bytes, mode: int, expected: _File 
             raise ConfigError("File changed during the operation; retry after reviewing it")
         if check_location is not None:
             check_location()
-        if expected is None and check_location is not None:
+        if expected is None and (no_replace or check_location is not None):
             # Do not replace a file or symlink that appeared concurrently.
             os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
             os.unlink(temporary, dir_fd=directory)
@@ -121,7 +148,13 @@ class ConfigStore:
     """Discover and manage literal file content; never source a configuration."""
 
     def __init__(self, root: Path | str | None = None):
-        self.root = (Path.home() if root is None else Path(root)).resolve()
+        self.config_root = (Path.home() if root is None else Path(root)).absolute()
+        self.root = self.config_root.resolve()
+
+    @property
+    def registry(self):
+        from .registry import Registry
+        return Registry(self)
 
     @contextmanager
     def _target(self, parts: tuple[str, ...], *, create=False, absolute=False):
@@ -142,8 +175,8 @@ class ConfigStore:
             os.close(fd)
 
     @contextmanager
-    def _state(self, *, create=True, directory=_STATE):
-        with self._target((directory,)) as (root, name):
+    def _state(self, *, create=True):
+        with self._target((_STATE,)) as (root, name):
             if create:
                 try:
                     os.mkdir(name, 0o700, dir_fd=root)
@@ -154,7 +187,7 @@ class ConfigStore:
             try:
                 info = os.fstat(state)
                 if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                    raise ConfigError("State directory must be owned by you with mode 0700")
+                    raise ConfigError("Backup directory must be owned by you with mode 0700")
                 fcntl.flock(state, fcntl.LOCK_EX)
                 yield state
             finally:
@@ -163,7 +196,7 @@ class ConfigStore:
     def discover(self) -> dict[str, tuple[str, ...]]:
         """Return known candidates that exist and meet the file safety rules."""
         found = {}
-        for key, item in targets().items():
+        for key, item in self.registry.active().items():
             try:
                 if self.status(item.path) in ("present", "symlink", "approval-required"):
                     # Preserve grouping by ID prefix for existing callers.
@@ -173,35 +206,69 @@ class ConfigStore:
                 continue
         return found
 
-    def _locate(self, parts):
+    def _locate(self, parts, *, discovery=False, managed_inside=False):
         configured = self.root.joinpath(*parts)
         path = self.root
         pending = deque(parts)
         links = []
-        catalog = any(item.path == "/".join(parts) for item in targets().values())
+        guarded = discovery or managed_inside
+        builtin = any(item.path == "/".join(parts) for item in targets().values())
         while pending:
             part = pending.popleft()
             if part == "..":
+                if guarded and path == self.root:
+                    return _Location(configured, "unsupported")
                 path = path.parent
                 continue
             path = path / part
-            if part in (_STATE, APP_STATE):
+            if part.lower() in (_STATE, ".dotport"):
                 return _Location(path, "unsupported")
             try:
-                info = path.lstat()
+                if guarded:
+                    relative = path.relative_to(self.root).parts
+                    if not relative:
+                        continue  # A dot component at the root.
+                    if _private_discovery_path(relative) or (
+                        len(relative) == 1 and relative[0].lower() == ".ssh"
+                        and tuple(pending) != ("config",)
+                    ):
+                        return _Location(configured, "unsupported")
+                    # Anchor metadata lookups too: a replaced directory must
+                    # not redirect discovery through a new symlink.
+                    with self._target(relative) as (directory, name):
+                        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                        if stat.S_ISLNK(info.st_mode) and info.st_uid == os.geteuid():
+                            value = os.readlink(name, dir_fd=directory)
+                else:
+                    info = path.lstat()
                 if not stat.S_ISLNK(info.st_mode):
                     if pending and not stat.S_ISDIR(info.st_mode):
                         return _Location(path, "unsupported")
                     continue
-                if not catalog or info.st_uid != os.geteuid():
+                if info.st_uid != os.geteuid():
                     return _Location(path, "unsupported")
+                if not guarded:
+                    registered = any(item.path == "/".join(parts) for item in self.registry.active().values())
+                    if not registered:
+                        return _Location(path, "unsupported")
+                    if not builtin:
+                        return self._locate(parts, managed_inside=True)
                 if len(links) == 40:
                     return _Location(configured, "circular")
-                value = os.readlink(path)
+                if not guarded:
+                    value = os.readlink(path)
                 links.append((str(path), value, info.st_dev, info.st_ino, info.st_ctime_ns))
-                path = Path("/") if value.startswith("/") else path.parent
+                # Discovery never probes destinations outside the selected root.
+                if guarded and value.startswith("/"):
+                    link = PurePosixPath(value)
+                    if not link.is_relative_to(self.root):
+                        return _Location(configured, "unsupported")
+                    path = self.root
+                    components = list(link.relative_to(self.root).parts)
+                else:
+                    path = Path("/") if value.startswith("/") else path.parent
+                    components = [name for name in value.split("/") if name]
                 # A trailing slash requires that the preceding component be a directory.
-                components = [name for name in value.split("/") if name]
                 if value.endswith("/"):
                     components.append(".")
                 pending.extendleft(reversed(components))
@@ -209,9 +276,11 @@ class ConfigStore:
                 if not links:
                     return _Location(configured, "missing")
                 # Only a missing final file can be restored through an existing link.
-                binding = self._binding(path, links) if not pending else None
+                binding = self._binding(path, links) if not pending and not discovery else None
                 return _Location(path.joinpath(*pending), "broken", binding)
             except OSError as exc:
+                if guarded and exc.errno in (errno.EACCES, errno.EPERM):
+                    return _Location(configured, "unreadable")
                 if exc.errno in (errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.EINVAL, errno.ENAMETOOLONG):
                     return _Location(path, "unsupported")
                 if exc.errno == errno.ELOOP:
@@ -219,6 +288,10 @@ class ConfigStore:
                 raise
         if not _supported(info):
             return _Location(path, "unsupported")
+        if discovery:
+            if not info.st_mode & stat.S_IRUSR:
+                return _Location(configured, "unreadable")
+            return _Location(path, "symlink" if links else "present")
         if not links:
             return _Location(path, "present")
         binding = self._binding(path, links)
@@ -289,13 +362,7 @@ class ConfigStore:
             resolved = (location.path.relative_to(self.root) if location.path.is_relative_to(self.root)
                         else location.path)
             components = {part.lower() for part in resolved.parts}
-            if components.intersection({
-                ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".git-credentials",
-                ".netrc", ".npmrc", ".pypirc", "auth.json", ".credentials.json",
-                "credentials", "credentials.json", "secrets.json", "keyrings",
-                "sessions", "history", "history.jsonl", ".bash_history", ".zsh_history",
-                "workspacestorage", "globalstorage", "hosts.yml", ".claude.json",
-            }):
+            if components.intersection(_PRIVATE_TRANSFER_COMPONENTS):
                 raise ConfigError("Credential, session, and history stores cannot be transferred")
         if details["status"] not in ("present", "symlink"):
             return details, None, None
@@ -318,11 +385,13 @@ class ConfigStore:
         return self._read_location(parts, location, limit)
 
     def _record(self, state: int, snapshot: dict) -> str:
+        snapshot["created_at"] = time()
         backup_id = uuid4().hex
-        _replace(state, backup_id + ".json", json.dumps(snapshot).encode(), 0o600, None)
+        _replace(state, backup_id + ".json", json.dumps(snapshot).encode(), 0o600, None, no_replace=True)
         return backup_id
 
-    def _snapshot(self, state: int, parts: tuple[str, ...], file: _File, location: _Location) -> str:
+    def _snapshot(self, state: int, parts: tuple[str, ...], file: _File, location: _Location,
+                  reason=None) -> str:
         record = {
             "version": 1,
             "target": "/".join(parts),
@@ -332,7 +401,13 @@ class ConfigStore:
         }
         if location.binding is not None:
             record.update(version=3, binding=location.binding, destination=str(location.path))
-        return self._record(state, record)
+        if reason is not None:
+            record["reason"] = reason
+        backup_id = self._record(state, record)
+        saved, data = self._load_backup(state, backup_id)
+        if saved != record or data != file.data:
+            raise ConfigError("Backup verification failed; configuration was not replaced")
+        return backup_id
 
     def _load_backup(self, state: int, backup_id: str) -> tuple[dict, bytes | None]:
         if not re.fullmatch(r"[a-f0-9]{32}", backup_id):
@@ -380,28 +455,18 @@ class ConfigStore:
                     except (ConfigError, OSError):
                         records.append({"id": backup_id, "target": None, "kind": "invalid", "time": info.st_mtime})
                     else:
-                        kind = "created" if data is None else "linked" if record["version"] == 3 else "file"
-                        records.append({"id": backup_id, "target": record["target"],
-                                        "kind": kind, "time": info.st_mtime,
-                                        "destination": record.get("destination"),
-                                        "restorable": self._backup_restorable(record, kind)})
+                        created = record.get("created_at")
+                        if type(created) not in (float, int) or not 0 <= created < 253402300799:
+                            created = info.st_mtime
+                        item = {"id": backup_id, "target": record["target"],
+                                "kind": "created" if data is None else "file", "time": created,
+                                "destination": record.get("destination")}
+                        if record.get("reason") in ("manual", "edit", "import", "template", "restore"):
+                            item["reason"] = record["reason"]
+                        records.append(item)
         except FileNotFoundError:
             pass
-        return sorted(records, key=lambda item: item["time"], reverse=True)
-
-    def _backup_restorable(self, record, kind):
-        try:
-            parts = _parts(record["target"])
-            location = self._access(parts, record.get("destination"), restore_link=kind == "linked")
-            if location.binding != record.get("binding"):
-                return False
-            if kind == "created" and location.status != "missing":
-                with self._open_location(location) as (directory, name):
-                    current = _read(directory, name)
-                    return current is None or revision(current.data) == record["created_sha256"]
-            return True
-        except (ConfigError, OSError):
-            return False
+        return sorted(records, key=lambda item: (item["time"], item["id"]), reverse=True)
 
     def backup(self, target: str, *, approved=None, expected=_UNSET) -> str:
         """Save the selected file privately and return its unique backup ID."""
@@ -417,7 +482,9 @@ class ConfigStore:
                     raise FileNotFoundError(target)
                 if expected is not _UNSET and expected != location.revision(file.data):
                     raise ConfigError("Configuration changed since it was opened; reload before backing it up")
-                return self._snapshot(state, parts, file, location)
+                backup_id = self._snapshot(state, parts, file, location, "manual")
+        _LOG.info("Configuration backup created")
+        return backup_id
 
     def write(self, target: str, data: bytes, *, expected=_UNSET, create_parents=False,
               track_creation=False, approved=None) -> str | None:
@@ -426,7 +493,7 @@ class ConfigStore:
                                  track_creation=track_creation, approved=approved)["backup"]
 
     def write_result(self, target: str, data: bytes, *, expected=_UNSET, create_parents=False,
-                     track_creation=False, approved=None):
+                     track_creation=False, approved=None, reason=None):
         """Save bytes and return metadata for the exact version that was saved."""
         parts = _parts(target)
         location = self._access(parts, approved)
@@ -450,12 +517,17 @@ class ConfigStore:
                 return result
             backup_id = None
             if current:
-                backup_id = self._snapshot(state, parts, current, location)
+                backup_id = self._snapshot(state, parts, current, location, reason)
             elif track_creation:
-                backup_id = self._record(state, {
+                record = {
                     "version": 2, "target": "/".join(parts), "absent": True,
                     "created_sha256": revision(data),
-                })
+                }
+                if reason is not None:
+                    record["reason"] = reason
+                backup_id = self._record(state, record)
+                if self._load_backup(state, backup_id) != (record, None):
+                    raise ConfigError("Backup verification failed; configuration was not created")
             mode = stat.S_IMODE(current.info.st_mode) if current else 0o600
             try:
                 _replace(directory, name, data, mode, current,
@@ -465,41 +537,96 @@ class ConfigStore:
                 raise
             return {**result, "backup": backup_id}
 
-    def restore(self, target: str, backup_id: str, *, approved=None) -> str | None:
+    def _restore_location(self, parts, record, approved):
+        location = self._access(parts, approved, restore_link=record.get("version") == 3)
+        if location.binding != record.get("binding") or (
+            location.binding is not None and str(location.path) != record["destination"]
+        ):
+            raise ConfigError("Backup destination does not match the current configuration link")
+        return location
+
+    def _backup_for_target(self, state, parts, backup_id):
+        record, data = self._load_backup(state, backup_id)
+        if record["target"] != "/".join(parts):
+            raise ConfigError("This backup belongs to a different target")
+        return record, data
+
+    @staticmethod
+    def _backup_revision(record):
+        metadata = {key: value for key, value in record.items() if key != "data"}
+        return revision(json.dumps(metadata, sort_keys=True).encode("ascii"))
+
+    def _restore_revision(self, backup_id, record, location, current):
+        return revision(json.dumps([
+            backup_id, self._backup_revision(record), str(location.path), location.binding,
+            _signature(current), revision(current.data) if current else None,
+        ], sort_keys=True).encode("ascii"))
+
+    def preview_backup(self, target: str, backup_id: str, *, approved=None, inspect_destination=True):
+        """Read the exact archived bytes and optionally bind a restore to the current file."""
+        parts = _parts(target)
+        with self._state(create=False) as state:
+            record, data = self._backup_for_target(state, parts, backup_id)
+            destination = record.get("destination") or str(self.root.joinpath(*parts))
+            result = {"destination": destination, "revision": None, "exists": None,
+                      "error": None, "approval_required": False, "backup_revision": self._backup_revision(record)}
+            if inspect_destination:
+                try:
+                    location = self._restore_location(parts, record, approved)
+                    current = None
+                    if location.status != "missing":
+                        with self._open_location(location) as (directory, name):
+                            current = _read(directory, name)
+                            self._check_location(parts, location, directory)
+                    if data is None and current and revision(current.data) != record["created_sha256"]:
+                        raise ConfigError("Created file has changed; refusing to remove it")
+                    result.update(exists=current is not None,
+                                  revision=self._restore_revision(backup_id, record, location, current))
+                except (ConfigError, OSError) as exc:
+                    result.update(error=str(exc), approval_required=(
+                        record.get("version") == 3 and approved is None
+                        and str(exc) == f"Explicit approval required for destination: {destination}"
+                    ))
+            return result, data
+
+    def restore(self, target: str, backup_id: str, *, approved=None, reviewed=_UNSET) -> str | None:
         """Restore the recorded destination or undo a DotPort-created regular file."""
         parts = _parts(target)
         with self._state(create=False) as state:
-            record, data = self._load_backup(state, backup_id)
-            if record["target"] != "/".join(parts):
-                raise ConfigError("This backup belongs to a different target")
-            location = self._access(parts, approved, restore_link=record.get("version") == 3)
-            if location.binding != record.get("binding") or (
-                location.binding is not None and str(location.path) != record["destination"]
-            ):
-                raise ConfigError("Backup destination does not match the current configuration link")
+            record, data = self._backup_for_target(state, parts, backup_id)
+            location = self._restore_location(parts, record, approved)
             if data is None and location.status == "missing":
+                if reviewed is not _UNSET and reviewed != self._restore_revision(backup_id, record, location, None):
+                    raise ConfigError("Backup or destination changed; preview again before restoring")
+                _LOG.info("Restore needed no changes")
                 return None
             with self._open_location(location, create=data is not None) as (directory, name):
                 current = _read(directory, name)
                 self._check_location(parts, location, directory)
+                if reviewed is not _UNSET and reviewed != self._restore_revision(backup_id, record, location, current):
+                    raise ConfigError("Backup or destination changed; preview again before restoring")
                 if data is None:
                     if current is None:
+                        _LOG.info("Restore needed no changes")
                         return None
                     if revision(current.data) != record["created_sha256"]:
                         raise ConfigError("Created file has changed; refusing to remove it")
-                    previous = self._snapshot(state, parts, current, location)
+                    previous = self._snapshot(state, parts, current, location, "restore")
                     if _signature(_read(directory, name)) != _signature(current):
                         raise ConfigError("File changed during restore; retry after reviewing it")
                     self._check_location(parts, location, directory)
                     os.unlink(name, dir_fd=directory)
                     os.fsync(directory)
+                    _LOG.info("Restore removed a DotPort-created configuration")
                     return previous
                 mode = record["mode"]
                 if current is not None and current.data == data and stat.S_IMODE(current.info.st_mode) == mode:
+                    _LOG.info("Restore needed no changes")
                     return None
-                previous = self._snapshot(state, parts, current, location) if current else None
+                previous = self._snapshot(state, parts, current, location, "restore") if current else None
                 _replace(directory, name, data, mode, current,
                          lambda: self._check_location(parts, location, directory))
+                _LOG.info("Configuration restored")
                 return previous
 
 

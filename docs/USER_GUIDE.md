@@ -4,7 +4,19 @@
 
 ## Edit or recover settings
 
-In **Configurations**, open a file and choose **Edit file**, then select **Save**. A missing file opens an empty editor: use **Create file** to create it, even if the contents are empty. Loading a template replaces the whole file. The editor never runs or sources what it displays.
+Open **Config Files → Managed**, expand a category, and choose a file. Edit its text and select **Save**. Loading a template replaces the whole file. The editor never runs or sources what it displays.
+
+## Manage configurations
+
+- **Managed** shows enabled registrations that aren't missing. If a path is broken, inaccessible or unsupported, the row explains why it cannot be opened.
+- **Discovered** shows eligible files DotPort knows about but does not manage yet. Choose a category and select **Manage**. For a previously unmanaged file, **Re-enable** keeps its registration metadata and backup history.
+- **Missing** separates managed registrations from known paths that aren't registered. To create a managed file, open its row and select **Create file** or, when available, **Create from template**. For an unregistered path, use **Add File** first if you want DotPort to manage it. Viewing this tab doesn't create or register anything.
+
+Use **Add File** for an explicit path such as `~/.config/tool/settings.toml` or `.config/tool/settings.toml`. Both are relative to the selected DotPort root, even with `--root`. You can override the suggested display name and highlighting, or choose or type a category. DotPort assigns the registration ID. Registering a path does not write to it; if it is absent, the registration appears in **Missing**.
+
+Open an existing registration and choose **Edit registration** to change its name, category or syntax. **Unmanage** keeps the actual file and its backups. If the file still exists and is eligible, re-enable it from **Discovered**; a disabled missing registration can be enabled from **Missing**. A disabled path that is no longer eligible can be re-enabled with the CLI after checking it.
+
+Search applies across the three tabs, and their counts show matching files. Select **Refresh** after changes from the CLI or another browser window. DotPort asks before discarding unsaved editor changes.
 
 ### Existing symbolic links
 
@@ -23,14 +35,13 @@ DotPort backs up an existing file before replacing it. **Backups** shows saved f
 
 ## Move preferences between environments
 
-Under **Transfer**, use **Export** to review and download selected settings. Use **Import** on the destination to preview and explicitly apply the files you want. A missing file can be created; a different file is backed up and replaced; an identical file needs no write. A blocked file can be left out while you apply other entries.
+Use **Transfer → Export** to review and download selected settings. Use **Transfer → Import** on the destination to preview and explicitly apply the files you want. A missing file can be created; a different file is backed up and replaced; an identical file needs no write. A blocked file can be left out while you apply other entries.
 
 See the [migration guide](MIGRATION.md) for the ZIP and legacy JSON workflows and [backup and recovery](RECOVERY.md) for undoing changes.
 
-In the browser import preview, Select All selects only files to create or replace. Matching files need no action; blocked rows explain what prevents import.
-
-DotPort preferences are separate from developer files. They are saved only on request in private, root-scoped `.dotport/config.json`. Missing or unreadable preferences use safe defaults; backups remain in `.dotport-backups`.
-
-Open **Configurations** to search by name, tool, ID or path and filter by status. Expand a file to view or edit it. **Transfer** contains Export and Import. **Settings** shows the active root and lets you set whether DotPort asks before discarding edits when navigating away.
-
-The browser **Help** section includes an offline quick reference packaged with DotPort.
+Use **Settings** to edit appearance, editor, and logging preferences for the
+current root. Select **Save Settings** to persist them or **Cancel** to discard
+unsaved changes. Themes and highlighting apply in the current tab; reload the
+tab to switch editor engines, and restart DotPort to apply logging changes.
+General paths and version information stay read-only. **Help** includes local
+usage and troubleshooting guidance.

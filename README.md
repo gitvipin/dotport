@@ -2,7 +2,7 @@
 
 **Your environment. Everywhere.**
 
-DotPort moves selected developer settings from one machine to another. It also lets you discover, edit, back up, and restore those settings locally. It runs on Linux and macOS with Python 3.10+ and no third-party runtime dependencies.
+DotPort moves selected developer settings from one machine to another. It also lets you discover, edit, back up, and restore those settings locally. It runs on Linux and macOS with Python 3.10+ and uses Pali 2.0.0 for [application preferences](docs/CONFIGURATION_GUIDE.md#dotport-application-preferences), console diagnostics, and [persistent logs on supported Linux systems](docs/CONFIGURATION_GUIDE.md#persistent-diagnostics).
 
 ## Installation and upgrade
 
@@ -13,9 +13,7 @@ pip install dotport
 dotport ui
 ```
 
-Open the exact loopback URL printed by `dotport ui`. The browser includes an offline **Help** section.
-
-For an explicitly detached local UI, use `dotport service start`, then `dotport service status` or `dotport service stop` with the same configuration root.
+Open the exact loopback URL printed by `dotport ui`.
 
 To upgrade, run this in the same environment where DotPort is installed:
 
