@@ -30,7 +30,7 @@ def _parser():
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--root", type=Path, help="existing configuration root (default: home)")
     parser.add_argument("--log-level", type=str.upper, choices=LOG_LEVELS,
-                        help="override configured stderr verbosity (default if unconfigured: INFO)")
+                        help="override configured file and stderr verbosity (default if unconfigured: INFO)")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="list supported settings, paths and status")
     commands.add_parser("discover", help="list existing supported settings")
@@ -150,10 +150,10 @@ def main(argv=None) -> int:
         print(f"dotport: warning: {config.warning}", file=sys.stderr)
     with console_logging(args.log_level if args.log_level is not None else config.log_level,
                          root=args.root, file_logging=config.file_logging,
-                         max_bytes=config.max_bytes, backup_count=config.backup_count):
+                         max_bytes=config.max_bytes, backup_count=config.backup_count) as logging_status:
         _LOG.info("DotPort started: %s", args.command)
         try:
-            return _run(args, config)
+            return _run(args, config, logging_status)
         finally:
             _LOG.info("DotPort stopped: %s", args.command)
 
@@ -181,7 +181,7 @@ def _files(store, args):
     print(f"{args.id}: {entry.target.path} [{state}]")
 
 
-def _run(args, config):
+def _run(args, config, logging_status):
     command = args.command
     try:
         store = ConfigStore(args.root)
@@ -262,7 +262,8 @@ def _run(args, config):
             if not 0 <= args.port <= 65535:
                 raise ConfigError("Port must be between 0 and 65535")
             from .server import serve
-            serve(store, args.port, args.open, config=config, log_level=args.log_level)
+            serve(store, args.port, args.open, config=config, log_level=args.log_level,
+                  logging_status=logging_status)
         else:
             key = args.id
             approved = args.approve_destination
@@ -312,10 +313,12 @@ def _run(args, config):
                                       expected_path=before["path"]))
     except RegistryUnavailable as exc:
         if command != "discover":
+            log_failure(_LOG, logging.ERROR, command, exc)
             print(f"dotport: {exc}", file=sys.stderr)
             return 1
         # Keep diagnostic discovery usable when the legacy preferences path
         # is inaccessible, but do not assume any entries are managed.
+        log_failure(_LOG, logging.WARNING, "Managed file discovery", exc)
         print(f"dotport: warning: {exc}", file=sys.stderr)
     except (OSError, ValueError) as exc:
         log_failure(_LOG, logging.ERROR, command, exc)

@@ -1,6 +1,7 @@
 """Root-scoped logging policy; Pali owns the logging handlers and rollover."""
 
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import errno
 import fcntl
 import logging
@@ -28,6 +29,12 @@ _session_lock = Lock()
 
 class _UnsafeLog(ValueError):
     pass
+
+
+@dataclass
+class LoggingStatus:
+    # None means Pali attached the persistent handler successfully.
+    console_reason: str | None = "disabled at startup"
 
 
 def open_root(stack, root):
@@ -101,7 +108,8 @@ def _file_destination(stack, root):
     with open("/proc/self/status", encoding="ascii", errors="replace") as status:
         mask = next((line.split()[1] for line in status if line.startswith("Umask:")), None)
     if mask is None or int(mask, 8) & 0o022 != 0o022:
-        raise _UnsafeLog("cannot ensure rotated logs are not group/other writable")
+        raise _UnsafeLog("cannot ensure rotated logs are not group/other writable; "
+                         "start DotPort with a umask such as 022 or 077")
 
     lock = _open_private(directory, _LOCK_FILE, os.O_RDONLY | os.O_CREAT)
     stack.callback(os.close, lock)
@@ -109,7 +117,7 @@ def _file_destination(stack, root):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
         if exc.errno in (errno.EAGAIN, errno.EACCES):
-            return None
+            raise _UnsafeLog("another DotPort process holds the writer lock for this root") from None
         raise
 
     # Inspect reserved names before Pali can open or rotate any of them.
@@ -126,7 +134,7 @@ def _warn(reason):
           file=sys.stderr)
 
 
-def _setup_file(path, level, max_bytes, backup_count):
+def _setup_file(path, level, max_bytes, backup_count, status):
     logger = getLogger(_NAME)
     before = logger.handlers[:]
     setup_logging(name=_NAME, log_level=level, console=True, file=True,
@@ -140,14 +148,16 @@ def _setup_file(path, level, max_bytes, backup_count):
         nonlocal reported
         if not reported:
             reported = True
-            _warn("cannot write or rotate the log")
+            status.console_reason = "a log write or rotation failed; check stderr"
+            _warn("cannot write or rotate the log; diagnostics remain available on stderr")
 
-    for handler in logger.handlers:
-        if handler not in before:
-            if isinstance(handler, logging.FileHandler):
-                handler.handleError = report_write_error
-            else:
-                handler.setFormatter(logging.Formatter(_CONSOLE_FORMAT))
+    added = [handler for handler in logger.handlers if handler not in before]
+    for handler in added:
+        if isinstance(handler, logging.FileHandler):
+            handler.handleError = report_write_error
+        else:
+            handler.setFormatter(logging.Formatter(_CONSOLE_FORMAT))
+    status.console_reason = None
 
 
 @contextmanager
@@ -155,25 +165,24 @@ def console_logging(level="INFO", *, root=None, file_logging=False,
                     max_bytes=1048576, backup_count=3):
     # Pali owns process-wide handlers. Serialize CLI sessions, not HTTP workers.
     with _session_lock, ExitStack() as resources:
-        path = None
+        status = LoggingStatus()
         if file_logging:
             try:
                 path = _file_destination(resources, root)
-                if path is not None:
-                    _setup_file(path, level, max_bytes, backup_count)
+                _setup_file(path, level, max_bytes, backup_count, status)
             except _UnsafeLog as exc:
-                _warn(str(exc))
-                path = None
+                status.console_reason = str(exc)
             except (OSError, RuntimeError, ValueError) as exc:
                 detail = f", errno {exc.errno}" if isinstance(exc, OSError) and exc.errno is not None else ""
-                _warn(f"cannot prepare log destination ({type(exc).__name__}{detail})")
-                path = None
-        if path is None:
+                status.console_reason = f"cannot prepare log destination ({type(exc).__name__}{detail})"
+            if status.console_reason is not None:
+                _warn(status.console_reason)
+        if status.console_reason is not None:
             resources.close()
             setup_logging(name=_NAME, log_level=level, console=True, file=False,
                           log_format=_CONSOLE_FORMAT)
         resources.callback(cleanup_logging, name=_NAME)
-        yield
+        yield status
 
 
 def log_failure(logger, level, operation, exc):

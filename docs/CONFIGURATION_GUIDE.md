@@ -115,6 +115,15 @@ console fallback. Persistent logging requires Linux `/proc` descriptor paths,
 working advisory file locks, and a umask that masks group and other write
 bits. macOS and unsupported environments use console diagnostics only.
 
+If the file exists but is empty, check the effective `[logging]` values
+(`file_logging` and `level`) and restart DotPort after changing them. A
+`WARNING` level intentionally filters normal startup and shutdown `INFO`
+records. DotPort falls back to stderr when the application directory is not
+private, the process umask cannot protect rotated files (use `022` or `077`,
+not `002`), or another process owns the single-writer lock. The Settings page
+reports whether persistent logging is active; these checks never modify an
+existing log, configuration, directory mode, or process umask.
+
 ## Supported developer configurations
 
 Paths are relative to the selected root (usually your home). Files can be missing and developer tools do not need to be installed. The table lists the default registrations; use `dotport files list` for the effective registry, including disabled entries. DotPort manages whole UTF-8 text files without parsing or reformatting tool syntax.

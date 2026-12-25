@@ -6,10 +6,13 @@ from hashlib import sha256
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 
+from pali import getLogger
+
 from .app_config import edit_config_ini, read_registry_ini
 from .catalog import Target, known_targets, targets
 from .config import ConfigError, _parts, _private_discovery_path
 
+_LOG = getLogger(__name__)
 _PREFIX = "files."
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
@@ -120,6 +123,7 @@ class Registry:
         try:
             with edit_config_ini(self.store.config_root) as manager:
                 entries = _read_registrations(manager)
+                previous = entries.get(key)
                 entry = transform(entries)
                 _write_registration(manager, key, entry)
                 _read_registrations(manager)  # Validate the complete replacement before committing.
@@ -127,6 +131,12 @@ class Registry:
             raise
         except (OSError, ValueError, ConfigParserError):
             raise ConfigError("Cannot update the file registry; check .dotport/config.ini and retry") from None
+        if previous is None:
+            _LOG.info("Configuration registered")
+        elif previous.enabled != entry.enabled:
+            _LOG.info("Configuration registration %s", "enabled" if entry.enabled else "disabled")
+        elif previous != entry:
+            _LOG.info("Configuration registration updated")
         return entry
 
     def _add(self, key, target, *, discovered=False, reenable=False, imported=False):

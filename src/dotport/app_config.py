@@ -12,10 +12,12 @@ import re
 import stat
 from uuid import uuid4
 
-from pali import ConfigManager, Parameter
+from pali import ConfigManager, Parameter, getLogger
 
 from .app_logging import LOG_LEVELS, _DIRECTORY, open_root
 from .config import ConfigError
+
+_LOG = getLogger(__name__)
 
 DEFAULT_THEME = "light"
 DEFAULT_EDITOR_THEME = "dark"
@@ -375,6 +377,7 @@ def update_app_preferences(root, changes, expected):
     previous = {key: _setting_value(key, value) for key, value in expected.items()}
     if updates == previous:
         return load_app_config(root)
+    changed = 0
     try:
         with edit_config_ini(root, skip_unchanged=True) as manager:
             current = _preferences_from_ini(manager)
@@ -394,6 +397,7 @@ def update_app_preferences(root, changes, expected):
                     if spelling.lower() == option:
                         manager.remove_option(section, spelling)
                 manager.set_param(option, value, section=section)
+                changed += 1
             result = _preferences_from_ini(manager)
     except ConfigError:
         raise
@@ -403,4 +407,6 @@ def update_app_preferences(root, changes, expected):
         raise ConfigError(f"Settings were not saved: {exc}. Check .dotport/config.ini and refresh.") from None
     except (OSError, ValueError):
         raise ConfigError("Settings were not saved. Check the ownership and permissions of .dotport/config.ini, then refresh and retry.") from None
+    if changed:
+        _LOG.info("Application settings updated (%d preferences)", changed)
     return result

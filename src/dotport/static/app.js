@@ -1142,7 +1142,10 @@ async function settings(currentGeneration) {
     reload.hidden = !enginePending;
     reload.disabled = settingsSaving;
     const override = current.log_level_override ? " (command-line override)" : "";
-    loggingStatus.textContent = `Running log level: ${current.log_level}${override}. `
+    const destination = current.persistent_logging === null
+      ? "Persistent file logging active."
+      : `Persistent file logging not active: ${current.persistent_logging}.`;
+    loggingStatus.textContent = `Running log level: ${current.log_level}${override}. ${destination} `
       + (current.logging_restart_required ? "Restart DotPort to apply saved logging changes."
         : "Logging changes take effect after restarting DotPort.");
     warning.textContent = current.warning || "";

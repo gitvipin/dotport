@@ -301,7 +301,7 @@ class PersistentLoggingTests(unittest.TestCase):
                         lock_inode = self.lock.stat().st_ino
                         contender = self.run_dotport("discover")
                         self.assertIn(b"DotPort started: discover", contender.stderr)
-                        self.assertNotIn(b"warning", contender.stderr)
+                        self.assertIn(b"another DotPort process holds the writer lock", contender.stderr)
                         self.assertEqual(self.log.read_bytes(), before)
                         if terminate:
                             owner.kill()

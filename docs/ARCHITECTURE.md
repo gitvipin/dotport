@@ -113,6 +113,12 @@ records use operational metadata, not request data, configuration content,
 or raw exceptions. File write errors report a generic stderr warning rather
 than the logging handler's default traceback and record dump.
 
+Startup and shutdown are `INFO` records; inventory and import planning details
+use `DEBUG`. A process that cannot safely acquire the root-scoped writer uses
+console diagnostics rather than waiting or writing an unsafe file. The named
+logger and Pali handlers are cleaned up at session end, preserving the
+single-writer design.
+
 On Linux, DotPort opens the root and application directory without following
 symlinks and checks the application directory's owner and `0700` mode.
 It holds a nonblocking `flock` on an owner-only regular lock file until

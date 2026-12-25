@@ -160,6 +160,10 @@ class _Handler(BaseHTTPRequestHandler):
             "max_backup_count": _MAX_BACKUP_COUNT,
             "log_level": server.log_level,
             "file_logging": running.file_logging,
+            "persistent_logging": (
+                "Not configured by this server" if server.logging_status is None
+                else server.logging_status.console_reason
+            ),
             "max_bytes": running.max_bytes,
             "backup_count": running.backup_count,
             "log_level_override": server.log_level_override,
@@ -244,8 +248,11 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "Unknown endpoint"})
             elif route == "/api/export/zip":
                 self._send(200, result, "application/zip")
+                _LOG.info("Export response sent (ZIP)")
             else:
                 self._json(200, result)
+                if route == "/api/export":
+                    _LOG.info("Export response sent (JSON)")
         except (KeyError, TypeError, ValueError, RecursionError, OSError) as exc:
             log_failure(_LOG, logging.WARNING, "HTTP write", exc)
             self._json(400, {"error": str(exc) if isinstance(exc, (ConfigError, OSError)) else "Invalid request data"})
@@ -320,7 +327,8 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class DotPortServer(ThreadingHTTPServer):
-    def __init__(self, store, port=8765, *, config=None, log_level=None):
+    def __init__(self, store, port=8765, *, config=None, log_level=None, logging_status=None):
+        self.logging_status = logging_status
         self.config = config if config is not None else load_app_config(store.config_root)
         self.log_level = log_level if log_level is not None else self.config.log_level
         self.log_level_override = log_level is not None
@@ -334,8 +342,9 @@ class DotPortServer(ThreadingHTTPServer):
         log_failure(_LOG, logging.ERROR, "HTTP request", sys.exc_info()[1])
 
 
-def serve(store, port, open_browser=False, *, config=None, log_level=None):
-    with DotPortServer(store, port, config=config, log_level=log_level) as server:
+def serve(store, port, open_browser=False, *, config=None, log_level=None, logging_status=None):
+    with DotPortServer(store, port, config=config, log_level=log_level,
+                       logging_status=logging_status) as server:
         _LOG.info("Loopback HTTP server listening on port %d", server.server_address[1])
         print(f"DotPort is running at {server.origin} (Ctrl+C to stop)", flush=True)
         try:

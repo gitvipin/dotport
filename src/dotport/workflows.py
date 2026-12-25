@@ -129,9 +129,9 @@ def save_result(store, key, content, expected, *, approved=None, expected_path=N
     saved = store.write_result(item.path, text_bytes(content), expected=expected,
                                create_parents=True, track_creation=True, approved=approved, reason=reason)
     if saved["backup"] is not None:
-        _LOG.info("Configuration saved with recovery snapshot: %s", key)
+        _LOG.info("Configuration saved with recovery snapshot")
     else:
-        _LOG.debug("Configuration unchanged: %s", key)
+        _LOG.debug("Configuration unchanged")
     return {**saved, "content": content}
 
 
@@ -212,7 +212,7 @@ def _reviewed_export(store, keys, approvals, reviewed):
     items = review_export(store, keys, approvals=approvals, reviewed=reviewed)
     if reviewed is not None and reviewed != export_revisions(items):
         raise ConfigError("Export selection or configuration changed; review again")
-    _LOG.info("Preparing export bundle (%d selections)", len(items))
+    _LOG.debug("Preparing export bundle (%d selections)", len(items))
     return items
 
 
@@ -453,7 +453,7 @@ def apply(store, bundle, reviewed, *, selected=None, approvals=None):
                 backup = save(store, key, bundle["configurations"][key]["text"], item["revision"],
                               approved=item["approved_destination"], expected_path=item["path"], reason="import")
         except (ConfigError, OSError) as exc:
-            log_failure(_LOG, logging.WARNING, "Import save", exc)
+            log_failure(_LOG, logging.ERROR, "Import save", exc)
             results.append({"id": key, "action": "failed", "backup": getattr(exc, "backup", None),
                             "error": str(exc)})
         else:
