@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Add editable application preferences for themes, editor engine, syntax highlighting, and persistent logging.
+- Add root-scoped operational diagnostics with safe console fallback, rotation, retention, and single-writer locking.
+- Add managed, discovered, missing, and custom configuration registration workflows shared by CLI and loopback UI.
+- Add ZIP v2 migration with exact-byte preservation while retaining legacy v1 compatibility.
+
 ## 0.2.0
 
 - Export selected settings as a portable ZIP with a single checksummed manifest. Legacy JSON directory transfers still work.

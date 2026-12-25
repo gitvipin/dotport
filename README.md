@@ -1,4 +1,4 @@
-# DotPort
+# DotPort 0.3.0
 
 **Your environment. Everywhere.**
 
@@ -6,19 +6,19 @@ DotPort moves selected developer settings from one machine to another. It also l
 
 ## Installation and upgrade
 
-Install DotPort in an activated virtual environment:
+Install DotPort 0.3.0 in an activated virtual environment:
 
 ```sh
-pip install dotport
+pip install dotport==0.3.0
 dotport ui
 ```
 
 Open the exact loopback URL printed by `dotport ui`.
 
-To upgrade, run this in the same environment where DotPort is installed:
+To upgrade from DotPort 0.2.0, run this in the same environment where DotPort is installed:
 
 ```sh
-pip install --upgrade dotport
+pip install --upgrade dotport==0.3.0
 ```
 
 To install from source instead, run `python -m pip install .` from the DotPort checkout. Use `dotport --version` to check the installed version.

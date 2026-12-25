@@ -196,7 +196,8 @@ class PortabilityTests(unittest.TestCase):
         self.assertTrue((self.destination / ".vimrc").is_symlink())
 
     def test_nested_files_can_be_extracted_without_dotport_or_registered_for_import(self):
-        left, right = ".config/tool-a/config.ini", ".config/tool-b/config.ini"
+        # Same basename in different directories must remain distinct ZIP members.
+        left, right = ".config/tool-a/settings.ini", ".config/tool-b/settings.ini"
         contents = b"\xef\xbb\xbf# caf\xc3\xa9  \r\n[example]\r\nkey = value\r"
         for key, path in (("tool-a", left), ("tool-b", right)):
             self.a.registry.add(key, path, name=f"Preferences for {key}", category="Tools", syntax="ini")
